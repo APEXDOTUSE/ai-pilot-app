@@ -1,0 +1,24 @@
+// AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-17. See MODIFICATIONS.md.
+package cc.claudegpt.aipilot.scheduled
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import cc.claudegpt.aipilot.KelivoApplication
+
+/** Only claims and hands off work. Never waits for Flutter or a model reply. */
+class ScheduledTaskReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val scheduler = (context.applicationContext as KelivoApplication).scheduledTasks
+        if (intent.action == ScheduledTasks.FIRE) {
+            val id = intent.data?.lastPathSegment ?: return
+            scheduler.fire(id, intent.getLongExtra("dueAt", 0))
+        } else if (intent.action in setOf(Intent.ACTION_BOOT_COMPLETED,
+                Intent.ACTION_MY_PACKAGE_REPLACED, Intent.ACTION_TIME_CHANGED,
+                Intent.ACTION_TIMEZONE_CHANGED,
+                android.app.AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED)) {
+            // Reboot/time changes rearm future occurrences, never replay missed work.
+            scheduler.rescheduleAll()
+        }
+    }
+}

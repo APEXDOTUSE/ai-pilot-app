@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- AI Pilot：更新安装包的文件提供器只暴露应用私有缓存目录下的 update/ -->
+<paths>
+    <cache-path name="update" path="update/" />
+</paths>

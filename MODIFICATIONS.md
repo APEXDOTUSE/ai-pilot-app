@@ -1,0 +1,379 @@
+# Modifications / 修改说明
+
+本仓库是 **AI Pilot 安卓客户端** 的源码，由开源项目 [Kelivo](https://github.com/Chevey339/kelivo)
+（AGPL-3.0）修改而来。按 AGPL-3.0 第 5 条 a 款，这里说明哪些文件被修改过、修改的时间。
+
+This repository contains the source of the **AI Pilot Android app**, a modified version of
+[Kelivo](https://github.com/Chevey339/kelivo) (AGPL-3.0). As required by AGPL-3.0 section 5(a),
+this file states which files were modified and when.
+
+- 上游基线 / Upstream base: Kelivo commit `fe41aaf5fd54e17a6c1727ba65f3dbeb803daac2` (2026-11-22, after v1.3.7+89)
+- 修改时间 / Modification period: 2026-11-25 – 2026-12-17
+- 对应版本 / Corresponds to: AI Pilot Android 0.2.4 (pubspec `0.2.4+17`, arm64 versionCode 2017)
+- 修改方 / Modified by: AI Pilot (claude-gpt.cc)
+
+被修改的上游源码文件，第一行（XML 文件在声明之后）都加了一行注释说明“此文件由 Kelivo 修改而来”；
+文件内具体改动处多有以 `AI Pilot：` 开头的注释。图片、`.arb` 翻译文件（JSON，不能写注释）和
+`pubspec.lock` 没有加注释，以本文件的清单为准。
+
+Every modified upstream source file carries a one-line notice at the top (after the XML
+declaration for XML files). Most individual changes are marked with comments starting with
+`AI Pilot：`. Images, `.arb` files (JSON, no comments) and `pubspec.lock` carry no in-file notice;
+the lists below are authoritative.
+
+## 主要改动 / Summary of changes
+
+- 新增 `lib/aip/`：登录（平台账号 / API 密钥）、网关接口、余额和用量、网络白名单、语音输入、对比回答、应用更新、关于页等；
+  `test/aip/` 是对应测试，`tool/aip/` 是图标和文案脚本。
+- 服务商固定为 claude-gpt.cc 网关（Claude 走 Anthropic 原生格式，GPT 走 OpenAI 兼容格式），去掉其他服务商入口。
+- 去掉对上游作者和第三方服务器的连接（更新检查、内置服务商、内置搜索、模型资料联网更新、在线字体等），去掉 `mobile_scanner` 依赖。
+- 用 `AipFeatures` 开关收起工作区、MCP、工具、技能、搜索、备份、记忆等功能（代码保留）。
+- 更换应用名、包名（`cc.claudegpt.aipilot`，Kotlin/Java 源码目录随之从 `com/psyche/kelivo` 移到 `cc/claudegpt/aipilot`）、图标、启动画面和安卓权限清单。
+- `android/gradle.properties` 关闭 Dart AOT 编译的 LICM 优化（规避 Dart 3.12–3.13 的一个崩溃，见 `docs/aot-null-load-crash.md`）。
+
+English: adds `lib/aip/` (sign-in, gateway API, usage, network allow-list, voice input, answer
+comparison, in-app update, about page); locks providers to the claude-gpt.cc gateway; removes
+connections to upstream and third-party servers; hides several features behind `AipFeatures`;
+renames the app, package and icons; disables the LICM compiler pass to work around a Dart AOT crash.
+
+## 本次发布未包含的文件 / Not included in this release
+
+- 内部开发记录 `PROGRESS*.md`，以及内部设计 / 调查文档 `docs/mobile-telemetry.md`、
+  `docs/crash-0.1.1-login.md`、`docs/voice-input-plan.md`。部分代码注释提到了这些文档，代码本身是完整的，
+  上报和更新协议以 `lib/aip/aip_telemetry.dart`、`lib/aip/aip_update.dart` 为准。
+- 上游的 `.github/`（CI、赞助、Kelivo 的 issue 模板）和上游误提交的 `android/build/` 构建报告。
+- 上游的 `README.md` / `README_ZH_CN.md` 原文保留为 `README_KELIVO.md` / `README_KELIVO_ZH_CN.md`。
+
+Internal notes and design documents, upstream `.github/` and an upstream build report are not
+included; none of them is needed to build the app.
+
+## 新增文件 / Added files (95)
+
+- `android/app/src/main/kotlin/cc/claudegpt/aipilot/AipUpdateInstaller.kt`
+- `android/app/src/main/kotlin/cc/claudegpt/aipilot/KelivoApplication.kt`
+- `android/app/src/main/res/drawable/aip_logo.xml`
+- `android/app/src/main/res/drawable/aip_logo_fg.xml`
+- `android/app/src/main/res/drawable/aip_splash_anim.xml`
+- `android/app/src/main/res/values-night/colors.xml`
+- `android/app/src/main/res/xml/aip_update_paths.xml`
+- `docs/aot-null-load-crash.md`
+- `docs/aot-null-load-repro/aot_null_load_repro.dart`
+- `docs/aot-null-load-repro/build_arm64.sh`
+- `lib/aip/aip_asr.dart`
+- `lib/aip/aip_background.dart`
+- `lib/aip/aip_bt_mic.dart`
+- `lib/aip/aip_compare.dart`
+- `lib/aip/aip_config.dart`
+- `lib/aip/aip_device.dart`
+- `lib/aip/aip_diag.dart`
+- `lib/aip/aip_error_sink.dart`
+- `lib/aip/aip_image_limit.dart`
+- `lib/aip/aip_image_wire.dart`
+- `lib/aip/aip_logo.dart`
+- `lib/aip/aip_logo_data.dart`
+- `lib/aip/aip_model_categories.dart`
+- `lib/aip/aip_network_guard.dart`
+- `lib/aip/aip_pinned_models.dart`
+- `lib/aip/aip_provider_sync.dart`
+- `lib/aip/aip_secure_store.dart`
+- `lib/aip/aip_selftest.dart`
+- `lib/aip/aip_selftest_asr.dart`
+- `lib/aip/aip_selftest_bg.dart`
+- `lib/aip/aip_session.dart`
+- `lib/aip/aip_stall.dart`
+- `lib/aip/aip_telemetry.dart`
+- `lib/aip/aip_telemetry_binding.dart`
+- `lib/aip/aip_titles.dart`
+- `lib/aip/aip_update.dart`
+- `lib/aip/aip_update_binding.dart`
+- `lib/aip/aip_upstream_error.dart`
+- `lib/aip/aip_usage.dart`
+- `lib/aip/gateway_api.dart`
+- `lib/aip/pages/aip_about_page.dart`
+- `lib/aip/pages/aip_account_card.dart`
+- `lib/aip/pages/aip_compare_entry.dart`
+- `lib/aip/pages/aip_compare_ui.dart`
+- `lib/aip/pages/aip_image_request.dart`
+- `lib/aip/pages/aip_login_page.dart`
+- `lib/aip/pages/aip_model_picker.dart`
+- `lib/aip/pages/aip_telemetry_section.dart`
+- `lib/aip/pages/aip_update_ui.dart`
+- `lib/aip/pages/aip_voice_section.dart`
+- `test/aip/aip_account_name_test.dart`
+- `test/aip/aip_asr_mock_test.dart`
+- `test/aip/aip_asr_test.dart`
+- `test/aip/aip_background_test.dart`
+- `test/aip/aip_bt_mic_test.dart`
+- `test/aip/aip_camera_test.dart`
+- `test/aip/aip_compare_delete_ui_test.dart`
+- `test/aip/aip_compare_engine_test.dart`
+- `test/aip/aip_compare_flow_test.dart`
+- `test/aip/aip_compare_test.dart`
+- `test/aip/aip_compare_ui_test.dart`
+- `test/aip/aip_conversation_extras_race_test.dart`
+- `test/aip/aip_end_to_end_capture_test.dart`
+- `test/aip/aip_hold_test.dart`
+- `test/aip/aip_image_entries_test.dart`
+- `test/aip/aip_image_viewer_test.dart`
+- `test/aip/aip_image_wire_test.dart`
+- `test/aip/aip_login_page_test.dart`
+- `test/aip/aip_logo_test.dart`
+- `test/aip/aip_model_categories_test.dart`
+- `test/aip/aip_model_picker_test.dart`
+- `test/aip/aip_multi_image_input_test.dart`
+- `test/aip/aip_multi_image_test.dart`
+- `test/aip/aip_network_guard_test.dart`
+- `test/aip/aip_pinned_models_test.dart`
+- `test/aip/aip_provider_lock_test.dart`
+- `test/aip/aip_reasoning_default_test.dart`
+- `test/aip/aip_session_test.dart`
+- `test/aip/aip_stall_test.dart`
+- `test/aip/aip_streaming_test.dart`
+- `test/aip/aip_telemetry_live_test.dart`
+- `test/aip/aip_telemetry_test.dart`
+- `test/aip/aip_titles_test.dart`
+- `test/aip/aip_update_test.dart`
+- `test/aip/aip_upstream_error_test.dart`
+- `test/aip/aip_voice_input_test.dart`
+- `test/aip/fake_asr_server.dart`
+- `test/aip/fake_gateway.dart`
+- `tool/aip/icon.svg`
+- `tool/aip/logo/build_geom.py`
+- `tool/aip/logo/geom.json`
+- `tool/aip/logo/logo.svg`
+- `tool/aip/logo/make_logo.py`
+- `tool/aip/logo/svgpath.py`
+- `tool/aip/rename_l10n.py`
+
+## 修改的上游文件 / Modified upstream files (115)
+
+- `android/app/build.gradle.kts`
+- `android/app/src/main/AndroidManifest.xml`
+- `android/app/src/main/cpp/termux_pty.cpp`
+- `android/app/src/main/jniLibs/NOTICE`
+- `android/app/src/main/res/drawable/launch_background.xml`
+- `android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml`
+- `android/app/src/main/res/mipmap-hdpi/ic_launcher.png`
+- `android/app/src/main/res/mipmap-mdpi/ic_launcher.png`
+- `android/app/src/main/res/mipmap-xhdpi/ic_launcher.png`
+- `android/app/src/main/res/mipmap-xxhdpi/ic_launcher.png`
+- `android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png`
+- `android/app/src/main/res/values-ko/phone_control.xml`
+- `android/app/src/main/res/values-night-v31/styles.xml`
+- `android/app/src/main/res/values-ru/phone_control.xml`
+- `android/app/src/main/res/values-tr/phone_control.xml`
+- `android/app/src/main/res/values-v31/styles.xml`
+- `android/app/src/main/res/values-zh-rCN/phone_control.xml`
+- `android/app/src/main/res/values-zh-rTW/phone_control.xml`
+- `android/app/src/main/res/values/colors.xml`
+- `android/app/src/main/res/values/phone_control.xml`
+- `android/gradle.properties`
+- `assets/app_icon.ico`
+- `assets/app_icon.png`
+- `assets/app_icon_2.png`
+- `assets/app_icon_dark.png`
+- `assets/app_icon_macos.png`
+- `assets/app_icon_macos2.png`
+- `assets/icon_mac.png`
+- `assets/start.png`
+- `lib/core/database/chat_database_repository.dart`
+- `lib/core/providers/asr_provider.dart`
+- `lib/core/providers/model_provider.dart`
+- `lib/core/providers/settings_provider.dart`
+- `lib/core/providers/update_provider.dart`
+- `lib/core/providers/user_provider.dart`
+- `lib/core/services/api/chat_api_helpers.dart`
+- `lib/core/services/api/chat_api_service.dart`
+- `lib/core/services/api/providers/claude/claude_history.dart`
+- `lib/core/services/api/providers/claude_official.dart`
+- `lib/core/services/api/reasoning/reasoning_level_options.dart`
+- `lib/core/services/api/reasoning/reasoning_selection.dart`
+- `lib/core/services/api/request_image_context.dart`
+- `lib/core/services/api/stream/retrying_stream.dart`
+- `lib/core/services/api/stream/stream_chunk.dart`
+- `lib/core/services/chat/chat_service.dart`
+- `lib/core/services/mobile_background.dart`
+- `lib/core/services/network/dio_http_client.dart`
+- `lib/core/services/network/provider_http_client.dart`
+- `lib/core/services/network/provider_http_exception.dart`
+- `lib/core/services/notification_service.dart`
+- `lib/core/services/workspace/workspace_runtime_bootstrap.dart`
+- `lib/features/assistant/pages/assistant_settings_edit_basic_tab.dart`
+- `lib/features/assistant/pages/assistant_settings_edit_page.dart`
+- `lib/features/browser/browser_navigation.dart`
+- `lib/features/chat/pages/image_viewer_page.dart`
+- `lib/features/chat/widgets/bottom_tools_sheet.dart`
+- `lib/features/chat/widgets/chat_message_widget.dart`
+- `lib/features/chat/widgets/message_more_sheet.dart`
+- `lib/features/home/controllers/active_streaming_message_store.dart`
+- `lib/features/home/controllers/chat_actions.dart`
+- `lib/features/home/controllers/chat_controller.dart`
+- `lib/features/home/controllers/home_page_controller.dart`
+- `lib/features/home/controllers/home_view_model.dart`
+- `lib/features/home/controllers/scroll_controller.dart`
+- `lib/features/home/controllers/stream_controller.dart`
+- `lib/features/home/controllers/streaming_content_notifier.dart`
+- `lib/features/home/pages/home_page.dart`
+- `lib/features/home/services/file_upload_service.dart`
+- `lib/features/home/services/message_generation_service.dart`
+- `lib/features/home/services/tool_handler_service.dart`
+- `lib/features/home/widgets/chat_input_bar.dart`
+- `lib/features/home/widgets/chat_input_section.dart`
+- `lib/features/home/widgets/message_list_view.dart`
+- `lib/features/home/widgets/scroll_nav_buttons.dart`
+- `lib/features/home/widgets/side_drawer.dart`
+- `lib/features/model/widgets/model_select_sheet.dart`
+- `lib/features/provider/widgets/import_provider_sheet.dart`
+- `lib/features/scan/pages/qr_scan_page.dart`
+- `lib/features/settings/pages/display_settings_page.dart`
+- `lib/features/settings/pages/settings_page.dart`
+- `lib/features/settings/pages/sponsor_page.dart`
+- `lib/features/settings/pages/storage_space_page.dart`
+- `lib/icons/lucide_adapter.dart`
+- `lib/l10n/app_en.arb`
+- `lib/l10n/app_ko.arb`
+- `lib/l10n/app_localizations.dart`
+- `lib/l10n/app_localizations_en.dart`
+- `lib/l10n/app_localizations_ko.dart`
+- `lib/l10n/app_localizations_ru.dart`
+- `lib/l10n/app_localizations_tr.dart`
+- `lib/l10n/app_localizations_zh.dart`
+- `lib/l10n/app_ru.arb`
+- `lib/l10n/app_tr.arb`
+- `lib/l10n/app_zh.arb`
+- `lib/l10n/app_zh_Hans.arb`
+- `lib/l10n/app_zh_Hant.arb`
+- `lib/main.dart`
+- `lib/shared/markdown/kelivo_markdown_extensions.dart`
+- `lib/shared/markdown/markdown_actions.dart`
+- `lib/shared/widgets/mermaid_bridge_stub.dart`
+- `lib/utils/app_directories.dart`
+- `lib/utils/kelivo_file_uri.dart`
+- `lib/utils/svg_preview_html.dart`
+- `pubspec.lock`
+- `pubspec.yaml`
+- `test/core/services/api/reasoning/reasoning_selection_test.dart`
+- `test/core/services/mobile_background_test.dart`
+- `test/features/chat/pages/image_viewer_draft_test.dart`
+- `test/features/chat/pages/image_viewer_page_test.dart`
+- `test/features/home/controllers/chat_send_race_test.dart`
+- `test/features/home/controllers/stream_controller_content_split_test.dart`
+- `test/features/home/controllers/stream_controller_typewriter_parts_test.dart`
+- `test/features/home/services/file_upload_service_test.dart`
+- `test/features/home/widgets/scroll_nav_buttons_test.dart`
+- `test/features/settings/pages/mobile_background_settings_page_test.dart`
+
+## 移动并修改的上游文件 / Moved (and modified) upstream files (76)
+
+- `android/app/src/main/java/com/psyche/kelivo/input/CharSequenceCharacterIterator.java` -> `android/app/src/main/java/cc/claudegpt/aipilot/input/CharSequenceCharacterIterator.java`
+- `android/app/src/main/java/com/psyche/kelivo/input/MirrorConnection.java` -> `android/app/src/main/java/cc/claudegpt/aipilot/input/MirrorConnection.java`
+- `android/app/src/main/java/com/psyche/kelivo/input/NativeMessageInputPlugin.java` -> `android/app/src/main/java/cc/claudegpt/aipilot/input/NativeMessageInputPlugin.java`
+- `android/app/src/main/java/com/psyche/kelivo/input/SessionInputConnection.java` -> `android/app/src/main/java/cc/claudegpt/aipilot/input/SessionInputConnection.java`
+- `android/app/src/main/kotlin/com/psyche/kelivo/AndroidSelectionMenu.kt` -> `android/app/src/main/kotlin/cc/claudegpt/aipilot/AndroidSelectionMenu.kt`
+- `android/app/src/main/kotlin/com/psyche/kelivo/DeviceLocalToolsHandler.kt` -> `android/app/src/main/kotlin/cc/claudegpt/aipilot/DeviceLocalToolsHandler.kt`
+- `android/app/src/main/kotlin/com/psyche/kelivo/HighRefreshRateController.kt` -> `android/app/src/main/kotlin/cc/claudegpt/aipilot/HighRefreshRateController.kt`
+- `android/app/src/main/kotlin/com/psyche/kelivo/IncomingShareHandler.kt` -> `android/app/src/main/kotlin/cc/claudegpt/aipilot/IncomingShareHandler.kt`
+- `android/app/src/main/kotlin/com/psyche/kelivo/LocationToolHandler.kt` -> `android/app/src/main/kotlin/cc/claudegpt/aipilot/LocationToolHandler.kt`
+- `android/app/src/main/kotlin/com/psyche/kelivo/MainActivity.kt` -> `android/app/src/main/kotlin/cc/claudegpt/aipilot/MainActivity.kt`
+- `android/app/src/main/kotlin/com/psyche/kelivo/OAuthAuthorizationActivity.kt` -> `android/app/src/main/kotlin/cc/claudegpt/aipilot/OAuthAuthorizationActivity.kt`
+- `android/app/src/main/kotlin/com/psyche/kelivo/OAuthBrowserService.kt` -> `android/app/src/main/kotlin/cc/claudegpt/aipilot/OAuthBrowserService.kt`
+- `android/app/src/main/kotlin/com/psyche/kelivo/OAuthCallbackActivity.kt` -> `android/app/src/main/kotlin/cc/claudegpt/aipilot/OAuthCallbackActivity.kt`
+- `android/app/src/main/kotlin/com/psyche/kelivo/OAuthHandler.kt` -> `android/app/src/main/kotlin/cc/claudegpt/aipilot/OAuthHandler.kt`
+- `android/app/src/main/kotlin/com/psyche/kelivo/PhoneControlService.kt` -> `android/app/src/main/kotlin/cc/claudegpt/aipilot/PhoneControlService.kt`
+- `android/app/src/main/kotlin/com/psyche/kelivo/SystemBars.kt` -> `android/app/src/main/kotlin/cc/claudegpt/aipilot/SystemBars.kt`
+- `android/app/src/main/kotlin/com/psyche/kelivo/background/BackgroundOverlay.kt` -> `android/app/src/main/kotlin/cc/claudegpt/aipilot/background/BackgroundOverlay.kt`
+- `android/app/src/main/kotlin/com/psyche/kelivo/background/BackgroundOverlayAppearance.kt` -> `android/app/src/main/kotlin/cc/claudegpt/aipilot/background/BackgroundOverlayAppearance.kt`
+- `android/app/src/main/kotlin/com/psyche/kelivo/background/BackgroundRuntime.kt` -> `android/app/src/main/kotlin/cc/claudegpt/aipilot/background/BackgroundRuntime.kt`
+- `android/app/src/main/kotlin/com/psyche/kelivo/background/GenerationForegroundService.kt` -> `android/app/src/main/kotlin/cc/claudegpt/aipilot/background/GenerationForegroundService.kt`
+- `android/app/src/main/kotlin/com/psyche/kelivo/scheduled/ScheduleTime.kt` -> `android/app/src/main/kotlin/cc/claudegpt/aipilot/scheduled/ScheduleTime.kt`
+- `android/app/src/main/kotlin/com/psyche/kelivo/scheduled/ScheduledTaskReceiver.kt` -> `android/app/src/main/kotlin/cc/claudegpt/aipilot/scheduled/ScheduledTaskReceiver.kt`
+- `android/app/src/main/kotlin/com/psyche/kelivo/scheduled/ScheduledTasks.kt` -> `android/app/src/main/kotlin/cc/claudegpt/aipilot/scheduled/ScheduledTasks.kt`
+- `android/app/src/main/kotlin/com/psyche/kelivo/workspace/EnvironmentDirectoryCleaner.kt` -> `android/app/src/main/kotlin/cc/claudegpt/aipilot/workspace/EnvironmentDirectoryCleaner.kt`
+- `android/app/src/main/kotlin/com/psyche/kelivo/workspace/ExecRunner.kt` -> `android/app/src/main/kotlin/cc/claudegpt/aipilot/workspace/ExecRunner.kt`
+- `android/app/src/main/kotlin/com/psyche/kelivo/workspace/MountWriteGuards.kt` -> `android/app/src/main/kotlin/cc/claudegpt/aipilot/workspace/MountWriteGuards.kt`
+- `android/app/src/main/kotlin/com/psyche/kelivo/workspace/ProotCommand.kt` -> `android/app/src/main/kotlin/cc/claudegpt/aipilot/workspace/ProotCommand.kt`
+- `android/app/src/main/kotlin/com/psyche/kelivo/workspace/ProotShutdown.kt` -> `android/app/src/main/kotlin/cc/claudegpt/aipilot/workspace/ProotShutdown.kt`
+- `android/app/src/main/kotlin/com/psyche/kelivo/workspace/PtyJni.kt` -> `android/app/src/main/kotlin/cc/claudegpt/aipilot/workspace/PtyJni.kt`
+- `android/app/src/main/kotlin/com/psyche/kelivo/workspace/PtySession.kt` -> `android/app/src/main/kotlin/cc/claudegpt/aipilot/workspace/PtySession.kt`
+- `android/app/src/main/kotlin/com/psyche/kelivo/workspace/RootfsCertificates.kt` -> `android/app/src/main/kotlin/cc/claudegpt/aipilot/workspace/RootfsCertificates.kt`
+- `android/app/src/main/kotlin/com/psyche/kelivo/workspace/RootfsExtractor.kt` -> `android/app/src/main/kotlin/cc/claudegpt/aipilot/workspace/RootfsExtractor.kt`
+- `android/app/src/main/kotlin/com/psyche/kelivo/workspace/RootfsInfo.kt` -> `android/app/src/main/kotlin/cc/claudegpt/aipilot/workspace/RootfsInfo.kt`
+- `android/app/src/main/kotlin/com/psyche/kelivo/workspace/RootfsPatcher.kt` -> `android/app/src/main/kotlin/cc/claudegpt/aipilot/workspace/RootfsPatcher.kt`
+- `android/app/src/main/kotlin/com/psyche/kelivo/workspace/Sha256.kt` -> `android/app/src/main/kotlin/cc/claudegpt/aipilot/workspace/Sha256.kt`
+- `android/app/src/main/kotlin/com/psyche/kelivo/workspace/WorkspaceDirectoryAccess.kt` -> `android/app/src/main/kotlin/cc/claudegpt/aipilot/workspace/WorkspaceDirectoryAccess.kt`
+- `android/app/src/main/kotlin/com/psyche/kelivo/workspace/WorkspaceDocumentPaths.kt` -> `android/app/src/main/kotlin/cc/claudegpt/aipilot/workspace/WorkspaceDocumentPaths.kt`
+- `android/app/src/main/kotlin/com/psyche/kelivo/workspace/WorkspaceDocumentsProvider.kt` -> `android/app/src/main/kotlin/cc/claudegpt/aipilot/workspace/WorkspaceDocumentsProvider.kt`
+- `android/app/src/main/kotlin/com/psyche/kelivo/workspace/WorkspaceDocumentsStore.kt` -> `android/app/src/main/kotlin/cc/claudegpt/aipilot/workspace/WorkspaceDocumentsStore.kt`
+- `android/app/src/main/kotlin/com/psyche/kelivo/workspace/WorkspaceEvents.kt` -> `android/app/src/main/kotlin/cc/claudegpt/aipilot/workspace/WorkspaceEvents.kt`
+- `android/app/src/main/kotlin/com/psyche/kelivo/workspace/WorkspacePlugin.kt` -> `android/app/src/main/kotlin/cc/claudegpt/aipilot/workspace/WorkspacePlugin.kt`
+- `android/app/src/main/kotlin/com/psyche/kelivo/workspace/WorkspaceProcessOwner.kt` -> `android/app/src/main/kotlin/cc/claudegpt/aipilot/workspace/WorkspaceProcessOwner.kt`
+- `android/app/src/test/kotlin/com/psyche/kelivo/AndroidSelectionMenuTest.kt` -> `android/app/src/test/kotlin/cc/claudegpt/aipilot/AndroidSelectionMenuTest.kt`
+- `android/app/src/test/kotlin/com/psyche/kelivo/BrowserWebViewHostTest.kt` -> `android/app/src/test/kotlin/cc/claudegpt/aipilot/BrowserWebViewHostTest.kt`
+- `android/app/src/test/kotlin/com/psyche/kelivo/CachedNotificationLaunchTest.kt` -> `android/app/src/test/kotlin/cc/claudegpt/aipilot/CachedNotificationLaunchTest.kt`
+- `android/app/src/test/kotlin/com/psyche/kelivo/CachedProcessTextLaunchTest.kt` -> `android/app/src/test/kotlin/cc/claudegpt/aipilot/CachedProcessTextLaunchTest.kt`
+- `android/app/src/test/kotlin/com/psyche/kelivo/FileSaveEngineHandoffTest.kt` -> `android/app/src/test/kotlin/cc/claudegpt/aipilot/FileSaveEngineHandoffTest.kt`
+- `android/app/src/test/kotlin/com/psyche/kelivo/FileSaveLifecycleTest.kt` -> `android/app/src/test/kotlin/cc/claudegpt/aipilot/FileSaveLifecycleTest.kt`
+- `android/app/src/test/kotlin/com/psyche/kelivo/FileSaveMimeTypeTest.kt` -> `android/app/src/test/kotlin/cc/claudegpt/aipilot/FileSaveMimeTypeTest.kt`
+- `android/app/src/test/kotlin/com/psyche/kelivo/HighRefreshRateControllerTest.kt` -> `android/app/src/test/kotlin/cc/claudegpt/aipilot/HighRefreshRateControllerTest.kt`
+- `android/app/src/test/kotlin/com/psyche/kelivo/IncomingShareHandlerTest.kt` -> `android/app/src/test/kotlin/cc/claudegpt/aipilot/IncomingShareHandlerTest.kt`
+- `android/app/src/test/kotlin/com/psyche/kelivo/OAuthBrowserSelectionTest.kt` -> `android/app/src/test/kotlin/cc/claudegpt/aipilot/OAuthBrowserSelectionTest.kt`
+- `android/app/src/test/kotlin/com/psyche/kelivo/OAuthLifecycleTest.kt` -> `android/app/src/test/kotlin/cc/claudegpt/aipilot/OAuthLifecycleTest.kt`
+- `android/app/src/test/kotlin/com/psyche/kelivo/PhoneControlServiceTest.kt` -> `android/app/src/test/kotlin/cc/claudegpt/aipilot/PhoneControlServiceTest.kt`
+- `android/app/src/test/kotlin/com/psyche/kelivo/SystemBarsTest.kt` -> `android/app/src/test/kotlin/cc/claudegpt/aipilot/SystemBarsTest.kt`
+- `android/app/src/test/kotlin/com/psyche/kelivo/background/BackgroundRuntimeTest.kt` -> `android/app/src/test/kotlin/cc/claudegpt/aipilot/background/BackgroundRuntimeTest.kt`
+- `android/app/src/test/kotlin/com/psyche/kelivo/input/MirrorConnectionSelectionTest.kt` -> `android/app/src/test/kotlin/cc/claudegpt/aipilot/input/MirrorConnectionSelectionTest.kt`
+- `android/app/src/test/kotlin/com/psyche/kelivo/scheduled/ScheduleTimeTest.kt` -> `android/app/src/test/kotlin/cc/claudegpt/aipilot/scheduled/ScheduleTimeTest.kt`
+- `android/app/src/test/kotlin/com/psyche/kelivo/scheduled/ScheduledTasksTest.kt` -> `android/app/src/test/kotlin/cc/claudegpt/aipilot/scheduled/ScheduledTasksTest.kt`
+- `android/app/src/test/kotlin/com/psyche/kelivo/workspace/AptSourcesTest.kt` -> `android/app/src/test/kotlin/cc/claudegpt/aipilot/workspace/AptSourcesTest.kt`
+- `android/app/src/test/kotlin/com/psyche/kelivo/workspace/EnvironmentDirectoryCleanerTest.kt` -> `android/app/src/test/kotlin/cc/claudegpt/aipilot/workspace/EnvironmentDirectoryCleanerTest.kt`
+- `android/app/src/test/kotlin/com/psyche/kelivo/workspace/ExecShutdownTest.kt` -> `android/app/src/test/kotlin/cc/claudegpt/aipilot/workspace/ExecShutdownTest.kt`
+- `android/app/src/test/kotlin/com/psyche/kelivo/workspace/GroupGidInjectionTest.kt` -> `android/app/src/test/kotlin/cc/claudegpt/aipilot/workspace/GroupGidInjectionTest.kt`
+- `android/app/src/test/kotlin/com/psyche/kelivo/workspace/GuestCwdTest.kt` -> `android/app/src/test/kotlin/cc/claudegpt/aipilot/workspace/GuestCwdTest.kt`
+- `android/app/src/test/kotlin/com/psyche/kelivo/workspace/MountWriteGuardsTest.kt` -> `android/app/src/test/kotlin/cc/claudegpt/aipilot/workspace/MountWriteGuardsTest.kt`
+- `android/app/src/test/kotlin/com/psyche/kelivo/workspace/ProotArgvTest.kt` -> `android/app/src/test/kotlin/cc/claudegpt/aipilot/workspace/ProotArgvTest.kt`
+- `android/app/src/test/kotlin/com/psyche/kelivo/workspace/ProotShutdownTest.kt` -> `android/app/src/test/kotlin/cc/claudegpt/aipilot/workspace/ProotShutdownTest.kt`
+- `android/app/src/test/kotlin/com/psyche/kelivo/workspace/PtyShutdownTest.kt` -> `android/app/src/test/kotlin/cc/claudegpt/aipilot/workspace/PtyShutdownTest.kt`
+- `android/app/src/test/kotlin/com/psyche/kelivo/workspace/RootfsCertificatesTest.kt` -> `android/app/src/test/kotlin/cc/claudegpt/aipilot/workspace/RootfsCertificatesTest.kt`
+- `android/app/src/test/kotlin/com/psyche/kelivo/workspace/RootfsInfoTest.kt` -> `android/app/src/test/kotlin/cc/claudegpt/aipilot/workspace/RootfsInfoTest.kt`
+- `android/app/src/test/kotlin/com/psyche/kelivo/workspace/TarPathEscapeTest.kt` -> `android/app/src/test/kotlin/cc/claudegpt/aipilot/workspace/TarPathEscapeTest.kt`
+- `android/app/src/test/kotlin/com/psyche/kelivo/workspace/WorkspaceAbiTest.kt` -> `android/app/src/test/kotlin/cc/claudegpt/aipilot/workspace/WorkspaceAbiTest.kt`
+- `android/app/src/test/kotlin/com/psyche/kelivo/workspace/WorkspaceDirectoryAccessTest.kt` -> `android/app/src/test/kotlin/cc/claudegpt/aipilot/workspace/WorkspaceDirectoryAccessTest.kt`
+- `android/app/src/test/kotlin/com/psyche/kelivo/workspace/WorkspaceDirectoryPathsTest.kt` -> `android/app/src/test/kotlin/cc/claudegpt/aipilot/workspace/WorkspaceDirectoryPathsTest.kt`
+- `android/app/src/test/kotlin/com/psyche/kelivo/workspace/WorkspaceDocumentsProviderTest.kt` -> `android/app/src/test/kotlin/cc/claudegpt/aipilot/workspace/WorkspaceDocumentsProviderTest.kt`
+- `android/app/src/test/kotlin/com/psyche/kelivo/workspace/WorkspaceProcessOwnerTest.kt` -> `android/app/src/test/kotlin/cc/claudegpt/aipilot/workspace/WorkspaceProcessOwnerTest.kt`
+
+## 删除的上游文件 / Removed upstream files (33)
+
+- `android/app/src/main/kotlin/com/psyche/kelivo/KelivoApplication.kt`
+- `android/app/src/main/res/drawable-hdpi/android12splash.png`
+- `android/app/src/main/res/drawable-hdpi/ic_launcher_foreground.png`
+- `android/app/src/main/res/drawable-hdpi/splash.png`
+- `android/app/src/main/res/drawable-mdpi/android12splash.png`
+- `android/app/src/main/res/drawable-mdpi/ic_launcher_foreground.png`
+- `android/app/src/main/res/drawable-mdpi/splash.png`
+- `android/app/src/main/res/drawable-night-hdpi/android12splash.png`
+- `android/app/src/main/res/drawable-night-hdpi/splash.png`
+- `android/app/src/main/res/drawable-night-mdpi/android12splash.png`
+- `android/app/src/main/res/drawable-night-mdpi/splash.png`
+- `android/app/src/main/res/drawable-night-v21/background.png`
+- `android/app/src/main/res/drawable-night-v21/launch_background.xml`
+- `android/app/src/main/res/drawable-night-xhdpi/android12splash.png`
+- `android/app/src/main/res/drawable-night-xhdpi/splash.png`
+- `android/app/src/main/res/drawable-night-xxhdpi/android12splash.png`
+- `android/app/src/main/res/drawable-night-xxhdpi/splash.png`
+- `android/app/src/main/res/drawable-night-xxxhdpi/android12splash.png`
+- `android/app/src/main/res/drawable-night-xxxhdpi/splash.png`
+- `android/app/src/main/res/drawable-night/background.png`
+- `android/app/src/main/res/drawable-night/launch_background.xml`
+- `android/app/src/main/res/drawable-v21/background.png`
+- `android/app/src/main/res/drawable-v21/launch_background.xml`
+- `android/app/src/main/res/drawable-xhdpi/android12splash.png`
+- `android/app/src/main/res/drawable-xhdpi/ic_launcher_foreground.png`
+- `android/app/src/main/res/drawable-xhdpi/splash.png`
+- `android/app/src/main/res/drawable-xxhdpi/android12splash.png`
+- `android/app/src/main/res/drawable-xxhdpi/ic_launcher_foreground.png`
+- `android/app/src/main/res/drawable-xxhdpi/splash.png`
+- `android/app/src/main/res/drawable-xxxhdpi/android12splash.png`
+- `android/app/src/main/res/drawable-xxxhdpi/ic_launcher_foreground.png`
+- `android/app/src/main/res/drawable-xxxhdpi/splash.png`
+- `android/app/src/main/res/drawable/background.png`

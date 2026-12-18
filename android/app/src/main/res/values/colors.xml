@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-17. See MODIFICATIONS.md. -->
+<resources>
+    <color name="ic_launcher_background">#FFFFFF</color>
+    <!-- 启动画面：背景色，以及标志里右边那个结的颜色（深色模式下换成浅色） -->
+    <color name="aip_splash_background">#FFFFFF</color>
+    <color name="aip_logo_knot">#FF141414</color>
+</resources>
