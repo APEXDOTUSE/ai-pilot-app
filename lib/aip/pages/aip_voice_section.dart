@@ -71,11 +71,6 @@ class _AipVoiceSectionState extends State<AipVoiceSection> {
                 '连着蓝牙耳机时用耳机麦克风',
                 style: TextStyle(fontSize: 15),
               ),
-              subtitle: Text(
-                '点麦克风说话时，如果连着带麦克风的蓝牙耳机，就用耳机的麦克风录，说完马上恢复。'
-                '没连耳机、或者切不过去时，用手机自己的麦克风。',
-                style: TextStyle(fontSize: 12, height: 1.4, color: muted),
-              ),
               value: settings.bluetoothMic,
               onChanged: settings.setBluetoothMic,
             ),

@@ -772,6 +772,7 @@ class ChatApiService {
           config,
           modelId,
           messages,
+          conversationId: conversationId,
           userImagePaths: userImagePaths,
           reasoning: reasoning,
           temperature: temperature,

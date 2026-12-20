@@ -9,7 +9,7 @@ this file states which files were modified and when.
 
 - 上游基线 / Upstream base: Kelivo commit `fe41aaf5fd54e17a6c1727ba65f3dbeb803daac2` (2026-11-22, after v1.3.7+89)
 - 修改时间 / Modification period: 2026-11-25 – 2026-12-20
-- 对应版本 / Corresponds to: AI Pilot Android 0.2.6 (pubspec `0.2.6+20`, versionCode 2020)
+- 对应版本 / Corresponds to: AI Pilot Android 0.2.8 (pubspec `0.2.8+22`, versionCode 2022)
 - 修改方 / Modified by: AI Pilot (claude-gpt.cc)
 
 被修改的上游源码文件，第一行（XML 文件在声明之后）都加了一行注释说明“此文件由 Kelivo 修改而来”；
@@ -23,18 +23,24 @@ the lists below are authoritative.
 
 ## 主要改动 / Summary of changes
 
-- 新增 `lib/aip/`：登录（平台账号 / API 密钥）、网关接口、余额和用量、网络白名单、语音输入、对比回答、应用更新、关于页、分组切换等；
+- 新增 `lib/aip/`：登录（平台账号 / API 密钥）、网关接口、余额和用量、网络白名单、语音输入、对比回答、应用更新、关于页、分组切换、设置中的“Pilot 配置”二级页等；
   `test/aip/` 是对应测试，`tool/aip/` 是图标和文案脚本。
 - 服务商固定为 claude-gpt.cc 网关（Claude 走 Anthropic 原生格式，GPT 走 OpenAI 兼容格式），去掉其他服务商入口。
+- 发往本平台网关的 Claude 请求附带可选的“Claude Code 模拟”开关（设置 → Pilot 配置，默认开）：按 Claude Code CLI 的请求格式补充请求头、system 计费归因块和 `metadata.user_id`（`device_id` 固定、`session_id` 按聊天会话生成，不持久化）。
+- 自动压缩或上下文超限重试时保留请求中原有的 system 计费归因块。
 - 去掉对上游作者和第三方服务器的连接（更新检查、内置服务商、内置搜索、模型资料联网更新、在线字体等），去掉 `mobile_scanner` 依赖。
 - 用 `AipFeatures` 开关收起工作区、MCP、工具、技能、搜索、备份、记忆等功能（代码保留）。
 - 更换应用名、包名（`cc.claudegpt.aipilot`，Kotlin/Java 源码目录随之从 `com/psyche/kelivo` 移到 `cc/claudegpt/aipilot`）、图标、启动画面和安卓权限清单。
 - `android/gradle.properties` 关闭 Dart AOT 编译的 LICM 优化（规避 Dart 3.12–3.13 的一个崩溃，见 `docs/aot-null-load-crash.md`）。
 
 English: adds `lib/aip/` (sign-in, gateway API, usage, network allow-list, voice input, answer
-comparison, in-app update, about page, group switching); locks providers to the claude-gpt.cc gateway; removes
-connections to upstream and third-party servers; hides several features behind `AipFeatures`;
-renames the app, package and icons; disables the LICM compiler pass to work around a Dart AOT crash.
+comparison, in-app update, about page, group switching, and a "Pilot settings" sub-page);
+locks providers to the claude-gpt.cc gateway; Claude requests to the platform gateway can
+optionally include the "Claude Code simulation" headers, billing attribution block and
+`metadata.user_id` (fixed `device_id`, per-conversation `session_id`); the billing attribution
+block is preserved when a conversation is compressed; removes connections to upstream and
+third-party servers; hides several features behind `AipFeatures`; renames the app, package and
+icons; disables the LICM compiler pass to work around a Dart AOT crash.
 
 ## 本次发布未包含的文件 / Not included in this release
 
@@ -47,7 +53,7 @@ renames the app, package and icons; disables the LICM compiler pass to work arou
 Internal notes and design documents, upstream `.github/` and an upstream build report are not
 included; none of them is needed to build the app.
 
-## 新增文件 / Added files (100)
+## 新增文件 / Added files (111)
 
 - `android/app/src/main/kotlin/cc/claudegpt/aipilot/AipUpdateInstaller.kt`
 - `android/app/src/main/kotlin/cc/claudegpt/aipilot/KelivoApplication.kt`
@@ -62,6 +68,8 @@ included; none of them is needed to build the app.
 - `lib/aip/aip_asr.dart`
 - `lib/aip/aip_background.dart`
 - `lib/aip/aip_bt_mic.dart`
+- `lib/aip/aip_claude_identity.dart`
+- `lib/aip/aip_claude_mimicry.dart`
 - `lib/aip/aip_compare.dart`
 - `lib/aip/aip_config.dart`
 - `lib/aip/aip_device.dart`
@@ -92,12 +100,14 @@ included; none of them is needed to build the app.
 - `lib/aip/gateway_api.dart`
 - `lib/aip/pages/aip_about_page.dart`
 - `lib/aip/pages/aip_account_card.dart`
+- `lib/aip/pages/aip_claude_identity_section.dart`
 - `lib/aip/pages/aip_compare_entry.dart`
 - `lib/aip/pages/aip_compare_ui.dart`
 - `lib/aip/pages/aip_group_section.dart`
 - `lib/aip/pages/aip_image_request.dart`
 - `lib/aip/pages/aip_login_page.dart`
 - `lib/aip/pages/aip_model_picker.dart`
+- `lib/aip/pages/aip_pilot_settings_page.dart`
 - `lib/aip/pages/aip_telemetry_section.dart`
 - `lib/aip/pages/aip_update_ui.dart`
 - `lib/aip/pages/aip_voice_section.dart`
@@ -108,6 +118,11 @@ included; none of them is needed to build the app.
 - `test/aip/aip_bt_mic_test.dart`
 - `test/aip/aip_camera_test.dart`
 - `test/aip/aip_claude_headers_test.dart`
+- `test/aip/aip_claude_history_test.dart`
+- `test/aip/aip_claude_identity_test.dart`
+- `test/aip/aip_claude_mimicry_test.dart`
+- `test/aip/aip_claude_real_check_test.dart`
+- `test/aip/aip_claude_validator_mirror_test.dart`
 - `test/aip/aip_compare_delete_ui_test.dart`
 - `test/aip/aip_compare_engine_test.dart`
 - `test/aip/aip_compare_flow_test.dart`
@@ -127,6 +142,7 @@ included; none of them is needed to build the app.
 - `test/aip/aip_multi_image_input_test.dart`
 - `test/aip/aip_multi_image_test.dart`
 - `test/aip/aip_network_guard_test.dart`
+- `test/aip/aip_pilot_settings_page_test.dart`
 - `test/aip/aip_pinned_models_test.dart`
 - `test/aip/aip_precapture_test.dart`
 - `test/aip/aip_provider_lock_test.dart`
@@ -142,6 +158,7 @@ included; none of them is needed to build the app.
 - `test/aip/aip_voice_input_test.dart`
 - `test/aip/fake_asr_server.dart`
 - `test/aip/fake_gateway.dart`
+- `test/aip/support/s2a_claude_code_validator.dart`
 - `tool/aip/icon.svg`
 - `tool/aip/logo/build_geom.py`
 - `tool/aip/logo/geom.json`
@@ -150,7 +167,7 @@ included; none of them is needed to build the app.
 - `tool/aip/logo/svgpath.py`
 - `tool/aip/rename_l10n.py`
 
-## 修改的上游文件 / Modified upstream files (115)
+## 修改的上游文件 / Modified upstream files (116)
 
 - `android/app/build.gradle.kts`
 - `android/app/src/main/AndroidManifest.xml`
@@ -193,6 +210,7 @@ included; none of them is needed to build the app.
 - `lib/core/services/api/providers/claude_official.dart`
 - `lib/core/services/api/reasoning/reasoning_level_options.dart`
 - `lib/core/services/api/reasoning/reasoning_selection.dart`
+- `lib/core/services/api/request_history_context.dart`
 - `lib/core/services/api/request_image_context.dart`
 - `lib/core/services/api/stream/retrying_stream.dart`
 - `lib/core/services/api/stream/stream_chunk.dart`

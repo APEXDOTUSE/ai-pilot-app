@@ -1,6 +1,7 @@
 // AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-20. See MODIFICATIONS.md.
 import 'aip/aip_asr.dart';
 import 'aip/aip_bt_mic.dart';
+import 'aip/aip_claude_identity.dart';
 import 'aip/aip_config.dart';
 import 'aip/aip_device.dart';
 import 'aip/aip_diag.dart';
@@ -290,6 +291,8 @@ Future<bool> _aipBeforeLogin(List<String> arguments) async {
   aipDiagStartPressure();
   // AI Pilot：语音输入的开关（连着蓝牙耳机时用耳机麦克风）
   unawaited(AipVoiceSettings.instance.load());
+  // AI Pilot：发往本平台网关的请求带不带 Claude Code 兼容格式（默认开）
+  unawaited(AipClaudeIdentity.instance.load());
   final hadSession = await aipSession.load();
   aipDiag('main:session-loaded', {
     'had': hadSession,

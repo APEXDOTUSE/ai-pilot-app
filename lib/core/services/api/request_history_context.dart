@@ -1,3 +1,4 @@
+// AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-20. See MODIFICATIONS.md.
 import '../../models/carried_original.dart';
 import '../../models/native_compaction.dart';
 import 'dart:async';
@@ -276,19 +277,26 @@ class RequestHistoryContext {
         projected['instructions'] = system.join('\n\n');
       case HistoryWireFormat.claude:
         final existing = body['system'];
+        // AI Pilot（0.2.8）：自动压缩 / overflow 重试时 system 会用压缩后的消息重拼；
+        // 请求里原有的计费归因块（x-anthropic-billing-header…cc_entrypoint=）
+        // 不能丢，否则这个会话之后的请求都会被拒（503）。原样保留在最前面。
+        final billing = _billingBlock(existing);
+        final systemText = system.join('\n\n');
         // Keep the provider's cache-control policy while replacing the text.
         projected['system'] = existing is List
             ? [
-                {
-                  'type': 'text',
-                  'text': system.join('\n\n'),
-                  if (existing.isNotEmpty &&
-                      existing.last is Map &&
-                      existing.last['cache_control'] != null)
-                    'cache_control': existing.last['cache_control'],
-                },
+                if (billing != null) Map<String, dynamic>.from(billing),
+                if (billing == null || systemText.isNotEmpty)
+                  {
+                    'type': 'text',
+                    'text': systemText,
+                    if (existing.isNotEmpty &&
+                        existing.last is Map &&
+                        existing.last['cache_control'] != null)
+                      'cache_control': existing.last['cache_control'],
+                  },
               ]
-            : system.join('\n\n');
+            : systemText;
       case HistoryWireFormat.google:
         final key = body.containsKey('system_instruction')
             ? 'system_instruction'
@@ -302,6 +310,21 @@ class RequestHistoryContext {
         break;
     }
     return projected;
+  }
+
+  /// system 数组里的计费归因块（与 aip_claude_mimicry.dart 的判定一致）。
+  static Map? _billingBlock(Object? system) {
+    if (system is! List) return null;
+    for (final entry in system) {
+      if (entry is! Map) continue;
+      final text = entry['text'];
+      if (text is String &&
+          text.startsWith('x-anthropic-billing-header') &&
+          text.contains('cc_entrypoint=')) {
+        return entry;
+      }
+    }
+    return null;
   }
 
   Future<Map<String, dynamic>> prepare(Map<String, dynamic> body) async {

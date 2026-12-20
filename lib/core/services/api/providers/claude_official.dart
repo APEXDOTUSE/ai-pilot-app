@@ -1,5 +1,7 @@
 // AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-20. See MODIFICATIONS.md.
 import '../../network/provider_http_exception.dart';
+import '../../../../aip/aip_claude_identity.dart';
+import '../../../../aip/aip_claude_mimicry.dart';
 import '../../../../aip/aip_config.dart';
 import '../request_history_context.dart';
 import '../request_image_context.dart';
@@ -42,6 +44,7 @@ Stream<StreamChunk> sendClaudeStream(
   ProviderConfig config,
   String modelId,
   List<Map<String, dynamic>> messages, {
+  String? conversationId,
   List<String>? userImagePaths,
   ReasoningRequest reasoning = ReasoningRequest.auto,
   double? temperature,
@@ -57,6 +60,8 @@ Stream<StreamChunk> sendClaudeStream(
   StreamRoundRunner? retryRound,
 }) async* {
   RequestHistoryContext.current?.format = HistoryWireFormat.claude;
+  // AI Pilot（0.2.8）：冷启动时先等设置读出来（幂等），免得首个请求按默认值处理。
+  await AipClaudeIdentity.instance.load();
   final upstreamModelId = apiModelId(config, modelId);
   // Endpoint and headers (constant across rounds)
   final base = config.baseUrl.endsWith('/')
@@ -246,9 +251,13 @@ Stream<StreamChunk> sendClaudeStream(
   // AI Pilot（0.2.6）：发往本平台网关时使用兼容的请求头（User-Agent / x-app），
   // 避免部分分组的请求失败（手机上显示“模型那边暂时繁忙”）。
   // 只对我们自己的网关带；OAuth 官方直连那条路本来就有。
+  // AI Pilot（0.2.7）：设置里的开关可以关掉（默认开）；每次请求现读，改完立即生效。
+  // 开关开着时还会补 anthropic-beta（合并保留原有的值）和请求体里的 Claude Code 格式内容
+  // （system 计费归因块、metadata.user_id），见 lib/aip/aip_claude_mimicry.dart。
   final isAipGateway =
       (Uri.tryParse(config.baseUrl.trim())?.host.toLowerCase() ?? '') ==
       AipConfig.gatewayHost;
+  final mimicClaudeCode = isAipGateway && AipClaudeIdentity.instance.enabled;
   final baseHeaders = customHeaders(
     config,
     modelId,
@@ -259,13 +268,16 @@ Stream<StreamChunk> sendClaudeStream(
       'anthropic-version': '2023-06-01',
       'Content-Type': 'application/json',
       'Accept': stream ? 'text/event-stream' : 'application/json',
-      if (isAipGateway) ...<String, String>{
+      if (mimicClaudeCode) ...<String, String>{
         'User-Agent': 'claude-cli/$claudeCodeVersion (external, cli)',
         'x-app': 'cli',
       },
     },
     assistantHeaders: extraHeaders,
   );
+  if (mimicClaudeCode) {
+    applyAipClaudeCodeBeta(baseHeaders);
+  }
 
   // Running conversation across rounds
   List<Map<String, dynamic>> convo = List<Map<String, dynamic>>.from(
@@ -408,6 +420,15 @@ Stream<StreamChunk> sendClaudeStream(
         applyAnthropicMessagesProtocolConstraints(body);
         if (retriedContainer) body.remove('container');
         thinkingRecovery.filterRequest(body);
+        if (mimicClaudeCode) {
+          applyAipClaudeCodeBody(
+            body,
+            version: claudeCodeVersion,
+            deviceId: AipClaudeIdentity.instance.deviceId,
+            // 0.2.8：session_id 按聊天会话生成（同一会话内不变，新对话换新，重启重新生成）。
+            sessionId: AipClaudeIdentity.instance.sessionIdFor(conversationId),
+          );
+        }
         return body;
       }
 

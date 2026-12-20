@@ -337,7 +337,10 @@ void main() {
         const MaterialApp(home: Scaffold(body: AipVoiceSection())),
       );
       expect(find.text('连着蓝牙耳机时用耳机麦克风'), findsOneWidget);
+      // 0.2.8：这个开关下面不再有解释文字
+      expect(find.textContaining('点麦克风说话时'), findsNothing);
       final tile = find.byType(SwitchListTile);
+      expect(tester.widget<SwitchListTile>(tile).subtitle, isNull);
       expect(tester.widget<SwitchListTile>(tile).value, isTrue);
       await tester.tap(tile);
       await tester.pumpAndSettle();

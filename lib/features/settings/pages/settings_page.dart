@@ -3,13 +3,10 @@ import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../../../aip/aip_config.dart';
 import '../../../aip/aip_provider_sync.dart';
-import '../../../aip/aip_session.dart';
 import '../../../aip/aip_update.dart';
 import '../../../aip/pages/aip_about_page.dart';
-import '../../../aip/pages/aip_account_card.dart';
-import '../../../aip/pages/aip_group_section.dart';
+import '../../../aip/pages/aip_pilot_settings_page.dart';
 import '../../../aip/pages/aip_update_ui.dart';
-import '../../../aip/pages/aip_voice_section.dart';
 import '../../../shared/widgets/snackbar.dart';
 import '../../../l10n/app_localizations.dart';
 import 'package:provider/provider.dart';
@@ -127,22 +124,23 @@ class SettingsPage extends StatelessWidget {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
         children: [
-          header('账号', first: true),
-          const AipAccountCard(),
-
-          // AI Pilot：自己切换分组（Claude、GPT 各自选）；用 API 密钥登录时没有
-          ListenableBuilder(
-            listenable: AipSession.instance,
-            builder: (context, _) {
-              if (AipSession.instance.keyMode) return const SizedBox.shrink();
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  header('分组'),
-                  const AipGroupSection(),
-                ],
-              );
-            },
+          // AI Pilot（0.2.8）：本平台的配置（账号卡片、分组、Claude Code 模拟、语音输入）
+          // 收进二级页“Pilot 配置”，一级列表只留入口。
+          SectionCard(
+            children: [
+              _iosNavRow(
+                context,
+                icon: Lucide.SlidersHorizontal,
+                label: 'Pilot 配置',
+                onTap: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => const AipPilotSettingsPage(),
+                    ),
+                  );
+                },
+              ),
+            ],
           ),
 
           const SizedBox(height: 12),
@@ -195,13 +193,6 @@ class SettingsPage extends StatelessWidget {
               ),
             ],
           ),
-
-          // AI Pilot：语音输入（连着蓝牙耳机时用耳机麦克风）
-          if (AipFeatures.voiceInput) ...[
-            const SizedBox(height: 12),
-            header('语音输入'),
-            const AipVoiceSection(),
-          ],
 
           const SizedBox(height: 12),
           header('模型'),
