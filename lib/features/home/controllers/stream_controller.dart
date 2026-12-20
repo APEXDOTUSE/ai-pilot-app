@@ -31,6 +31,18 @@ export 'streaming_content_notifier.dart';
 ///
 /// The controller is designed to work alongside ChatController and be used
 /// by the home page to handle streaming generation without cluttering the UI code.
+
+/// AI Pilot（0.2.9）：思考结束时是否自动折叠。用户上次的选择（[SettingsProvider.aipThinkingExpanded]）优先：
+/// 选择展开（默认）→ 结束时保持展开，卡片不收缩；选择折叠 → 结束时折叠（记住用户的选择）。
+bool _autoCollapseThinkingOnEnd(SettingsProvider s) {
+  return s.autoCollapseThinking && !s.aipThinkingExpanded;
+}
+
+/// 新开始的思考卡片是否展开：用户选择展开（默认），或关掉了自动折叠。
+bool _initialReasoningExpanded(SettingsProvider s) {
+  return s.aipThinkingExpanded || !s.autoCollapseThinking;
+}
+
 class StreamController {
   StreamController({
     required this.onStateChanged,
@@ -815,12 +827,12 @@ class StreamController {
     final segment = state.reasoningById.remove(id);
     if (segment == null) return;
     segment.finishedAt ??= DateTime.now();
-    if (getSettingsProvider().autoCollapseThinking) segment.expanded = false;
+    if (_autoCollapseThinkingOnEnd(getSettingsProvider())) segment.expanded = false;
     if (!state.reasoningById.values.any((part) => part.finishedAt == null)) {
       final reasoning = _reasoning[state.messageId];
       if (reasoning != null) {
         reasoning.finishedAt = segment.finishedAt;
-        if (getSettingsProvider().autoCollapseThinking) {
+        if (_autoCollapseThinkingOnEnd(getSettingsProvider())) {
           reasoning.expanded = false;
         }
       }
@@ -836,7 +848,8 @@ class StreamController {
   }) {
     final messageId = state.messageId;
     final now = startedAt ?? DateTime.now();
-    final initialExpanded = !getSettingsProvider().autoCollapseThinking;
+    // AI Pilot（0.2.9）：新思考卡片是否展开，沿用用户上次的选择（默认展开）。
+    final initialExpanded = _initialReasoningExpanded(getSettingsProvider());
     final reasoning = _reasoning.putIfAbsent(
       messageId,
       () => ReasoningData()..expanded = initialExpanded,
@@ -1348,7 +1361,7 @@ class StreamController {
     final r = _reasoning[messageId];
     if (r != null && r.startAt != null && r.finishedAt == null) {
       r.finishedAt = DateTime.now();
-      final autoCollapse = getSettingsProvider().autoCollapseThinking;
+      final autoCollapse = _autoCollapseThinkingOnEnd(getSettingsProvider());
       if (autoCollapse) {
         r.expanded = false;
       }
@@ -1366,7 +1379,7 @@ class StreamController {
         segments.isNotEmpty &&
         segments.last.finishedAt == null) {
       segments.last.finishedAt = DateTime.now();
-      final autoCollapse = getSettingsProvider().autoCollapseThinking;
+      final autoCollapse = _autoCollapseThinkingOnEnd(getSettingsProvider());
       if (autoCollapse) {
         segments.last.expanded = false;
       }
@@ -1396,7 +1409,7 @@ class StreamController {
     final r = _reasoning[messageId];
     if (r != null) {
       r.finishedAt ??= DateTime.now();
-      final autoCollapse = getSettingsProvider().autoCollapseThinking;
+      final autoCollapse = _autoCollapseThinkingOnEnd(getSettingsProvider());
       if (autoCollapse) {
         r.expanded = false;
       }
@@ -1410,7 +1423,7 @@ class StreamController {
         segments.isNotEmpty &&
         segments.last.finishedAt == null) {
       segments.last.finishedAt = DateTime.now();
-      final autoCollapse = getSettingsProvider().autoCollapseThinking;
+      final autoCollapse = _autoCollapseThinkingOnEnd(getSettingsProvider());
       if (autoCollapse) {
         segments.last.expanded = false;
       }
@@ -1449,7 +1462,7 @@ class StreamController {
   bool finishReasoningIfNeeded(String messageId, {bool forceCollapse = false}) {
     bool changed = false;
     final autoCollapse =
-        forceCollapse || getSettingsProvider().autoCollapseThinking;
+        forceCollapse || _autoCollapseThinkingOnEnd(getSettingsProvider());
 
     // Finish main reasoning data (only when it first finishes, not on subsequent calls)
     final r = _reasoning[messageId];

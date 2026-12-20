@@ -427,6 +427,21 @@ void main() {
       expect(platform.bodies.single['errors']['by_code'], {'NO_SESSION': 1});
     });
 
+    test('0.2.9：没数据超时（TIMEOUT）和空回复（EMPTY）第一次就马上上报', () async {
+      final t = await start();
+      t.recordError('TIMEOUT', 'chat');
+      await t.idle();
+      expect(platform.events, ['error']);
+      expect(platform.bodies.single['errors']['by_code'], {'TIMEOUT': 1});
+
+      // 自动上报之间有 60 秒间隔；等过间隔，EMPTY 同样第一次就马上报
+      advance(const Duration(minutes: 2));
+      t.recordError('EMPTY', 'chat');
+      await t.idle();
+      expect(platform.events, ['error', 'error']);
+      expect(platform.bodies.last['errors']['by_code'], {'EMPTY': 1});
+    });
+
     test('普通错误 10 分钟内出现 3 次才触发，同一种 10 分钟内只触发一次', () async {
       final t = await start();
       t.recordError('HTTP_502', 'chat', http: 502);

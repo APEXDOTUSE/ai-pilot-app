@@ -315,6 +315,11 @@ abstract final class AipCompare {
   static const String layoutCards = '上下卡片';
   static const String layoutCardsHint = '两个回答都摊开，长的先折叠';
   static const String layoutLandscapeHint = '手机横过来（或在平板上）会自动变成左右两栏';
+  // 卡片旁边的小切换按钮（文案短）
+  static const String layoutToggleToCards = '卡片';
+  static const String layoutToggleToCardsSemantic = '切换成上下卡片';
+  static const String layoutToggleToTabs = '标签';
+  static const String layoutToggleToTabsSemantic = '切换成标签切换';
 
   /// 对话列表里“这条是对比”的小标记（读屏用的说明）。
   static const String historyBadge = '对比';

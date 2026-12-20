@@ -2388,6 +2388,9 @@ class _MessageListViewState extends State<MessageListView> {
                                   isProcessingFiles: isProcessingFiles,
                                   suggestions: messageSuggestions,
                                   presentation: presentation,
+                                  // 0.2.9：对比回答里两个“版本”就是两个模型，切换交给标签 / 卡片；
+                                  // 底部那个“1/2”切换器在对比里只会让人以为还有第三个回答，去掉。
+                                  hideVersionSwitcher: compareTabs.length >= 2,
                                   versionLabel: versionLabel,
                                   onCompare: onCompare,
                                 ),
@@ -2605,6 +2608,7 @@ class _MessageListViewState extends State<MessageListView> {
     required bool isProcessingFiles,
     required List<String> suggestions,
     required _MessagePresentation presentation,
+    bool hideVersionSwitcher = false,
     String? versionLabel,
     VoidCallback? onCompare,
   }) {
@@ -2673,6 +2677,7 @@ class _MessageListViewState extends State<MessageListView> {
             isProcessingFiles: isProcessingFiles,
             suggestions: suggestions,
             presentation: presentation,
+            hideVersionSwitcher: hideVersionSwitcher,
             versionLabel: versionLabel,
             onCompare: isStreaming ? null : onCompare,
             enableStreamingTextMotion: !isStreaming || !deferUpdates,
@@ -2705,6 +2710,7 @@ class _MessageListViewState extends State<MessageListView> {
     required bool isProcessingFiles,
     required List<String> suggestions,
     required _MessagePresentation presentation,
+    bool hideVersionSwitcher = false,
     String? versionLabel,
     VoidCallback? onCompare,
     bool enableStreamingTextMotion = true,
@@ -2722,21 +2728,24 @@ class _MessageListViewState extends State<MessageListView> {
       message: message,
       enableStreamingTextMotion: enableStreamingTextMotion,
       versionIndex: currentIdx < 0 ? selectedIdx : currentIdx,
-      versionCount: availableVersions.length,
-      onPrevVersion: (currentIdx > 0)
+      versionCount: hideVersionSwitcher ? 1 : availableVersions.length,
+      onPrevVersion: hideVersionSwitcher
+          ? null
+          : (currentIdx > 0)
           ? () => widget.onVersionChange?.call(
               gid,
               availableVersions[currentIdx - 1],
             )
           : null,
-      onNextVersion:
-          (currentIdx >= 0 && currentIdx < availableVersions.length - 1)
+      onNextVersion: hideVersionSwitcher
+          ? null
+          : (currentIdx >= 0 && currentIdx < availableVersions.length - 1)
           ? () => widget.onVersionChange?.call(
               gid,
               availableVersions[currentIdx + 1],
             )
           : null,
-      versionLabel: versionLabel,
+      versionLabel: hideVersionSwitcher ? null : versionLabel,
       onCompare: onCompare,
       modelIcon:
           (!useAssistAvatar &&

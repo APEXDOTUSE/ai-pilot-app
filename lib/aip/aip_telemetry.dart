@@ -186,6 +186,9 @@ class AipTelemetry extends ChangeNotifier {
     'BAD_KEY',
     'STARTUP',
     'CRASH',
+    // 0.2.9：连续没数据超时、上游 200 但空回复——尽快上报，便于从平台看到“没响应”
+    'TIMEOUT',
+    'EMPTY',
   };
 
   final AipTelemetryEnv _env;

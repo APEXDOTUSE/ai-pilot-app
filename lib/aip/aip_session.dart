@@ -119,19 +119,22 @@ String buildPhoneKeyName(AipApp app, String deviceModel) {
   return head + (model.isEmpty ? 'Android' : model);
 }
 
-/// 这个应用能用的分组（规则同桌面端 eligibleGroups）：
-/// Claude 用 Anthropic 分组，排除“仅限 Claude Code”的；GPT 用 OpenAI 分组。
+/// 这个应用能用的分组：
+/// Claude 用 Anthropic 分组（0.2.9 起包含带 claude_code_only 标记的分组——
+/// 界面上会标注需开启“Claude Code 模拟”）；GPT 用 OpenAI 分组。
 /// 手机上 GPT 没有可用的 OpenAI 分组时不借用 Claude 分组：那样只会在“GPT”下面再列一遍 Claude 模型。
 List<GatewayGroup> eligibleGroups(List<GatewayGroup> groups, AipApp app) => [
   for (final g in groups)
     if (g.active &&
         (app == AipApp.claude
-            ? g.platform == 'anthropic' && !g.claudeCodeOnly
+            ? g.platform == 'anthropic'
             : g.platform == 'openai'))
       g,
 ];
 
 /// 可用分组多于一个时：按名称猜（Claude / GPT），猜不到用第一个。
+/// Claude 优先选不带 claude_code_only 标记的分组（关掉“Claude Code 模拟”时也能用）；
+/// 只有这类分组时照常按名称选。
 GatewayGroup? pickGroup(List<GatewayGroup> groups, AipApp app) {
   final gs = eligibleGroups(groups, app);
   if (gs.isEmpty) return null;
@@ -139,7 +142,11 @@ GatewayGroup? pickGroup(List<GatewayGroup> groups, AipApp app) {
   final hint = app == AipApp.claude
       ? RegExp('claude', caseSensitive: false)
       : RegExp('gpt|openai|codex', caseSensitive: false);
-  return gs.where((g) => hint.hasMatch(g.name)).firstOrNull ?? gs.first;
+  final plain = app == AipApp.claude
+      ? gs.where((g) => !g.claudeCodeOnly).toList()
+      : gs;
+  final pool = plain.isEmpty ? gs : plain;
+  return pool.where((g) => hint.hasMatch(g.name)).firstOrNull ?? pool.first;
 }
 
 /// 设置页“分组”一块要显示的内容：这个应用能选的分组，和当前所在的分组。
@@ -638,10 +645,11 @@ class AipSession extends ChangeNotifier {
     if (d == null || d.mode != AipLoginMode.account) {
       throw ApiError('使用 API 密钥登录时无法切换分组。', code: 'KEY_MODE');
     }
+    // 0.2.9：Claude 允许选 claude_code_only 的 Anthropic 分组（需开着“Claude Code 模拟”）；GPT 规则不变。
     final ok =
         target.active &&
         (app == AipApp.claude
-            ? target.platform == 'anthropic' && !target.claudeCodeOnly
+            ? target.platform == 'anthropic'
             : target.platform == 'openai');
     if (!ok) {
       throw ApiError('这个分组不能用于 ${app.label}，请换一个。', code: 'BAD_GROUP');

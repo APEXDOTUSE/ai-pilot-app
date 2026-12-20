@@ -1,9 +1,7 @@
 // AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-20. See MODIFICATIONS.md.
-import 'package:Kelivo/aip/aip_compare.dart';
 import 'package:Kelivo/aip/aip_config.dart';
 import '../widgets/settings_search_target.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
-import 'mobile_background_settings_page.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -166,25 +164,7 @@ class _DisplaySettingsPageState extends State<DisplaySettingsPage> {
                 ),
               ),
               _iosDivider(context),
-              // AI Pilot：同时问两个模型时，两个回答怎么排
-              _iosNavRow(
-                context,
-                icon: Lucide.Columns2,
-                label: AipCompare.layoutTitle,
-                detailBuilder: (ctx) => Text(
-                  ctx.watch<SettingsProvider>().aipCompareLayout ==
-                          AipCompareLayout.cards
-                      ? AipCompare.layoutCards
-                      : AipCompare.layoutTabs,
-                  key: const ValueKey('aip-compare-layout-value'),
-                  style: TextStyle(
-                    color: cs.onSurface.withValues(alpha: 0.6),
-                    fontSize: 13,
-                  ),
-                ),
-                onTap: () => _showAipCompareLayoutSheet(context),
-              ),
-              _iosDivider(context),
+              // AI Pilot 0.2.9：“对比回答怎么排”和“后台继续回复”都挪到了“Pilot 配置”二级页。
               _iosNavRow(
                 context,
                 icon: Lucide.Vibrate,
@@ -196,20 +176,6 @@ class _DisplaySettingsPageState extends State<DisplaySettingsPage> {
                 ),
               ),
               _iosDivider(context),
-              if (defaultTargetPlatform == TargetPlatform.android ||
-                  defaultTargetPlatform == TargetPlatform.iOS) ...[
-                _iosNavRow(
-                  context,
-                  icon: Lucide.Activity,
-                  label: l10n.backgroundSettingsTitle,
-                  onTap: () => Navigator.of(context).push(
-                    MaterialPageRoute(
-                      builder: (_) => const MobileBackgroundSettingsPage(),
-                    ),
-                  ),
-                ),
-                _iosDivider(context),
-              ],
               _iosNavRow(
                 context,
                 icon: Lucide.Type,
@@ -610,57 +576,6 @@ class _DisplaySettingsPageState extends State<DisplaySettingsPage> {
         );
       },
     );
-  }
-
-  /// AI Pilot：对比回答怎么排（标签切换 / 上下卡片）。横屏够宽时自动两栏，不在这里选。
-  Future<void> _showAipCompareLayoutSheet(BuildContext context) async {
-    final choice = await showModalBottomSheet<AipCompareLayout>(
-      context: context,
-      backgroundColor: context.overlaySurface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
-      ),
-      builder: (ctx) => SafeArea(
-        child: Padding(
-          key: const ValueKey('aip-compare-layout-sheet'),
-          padding: const EdgeInsets.only(top: 16, bottom: 10),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: Text(
-                  AipCompare.layoutLandscapeHint,
-                  style: TextStyle(
-                    fontSize: 13,
-                    color: Theme.of(
-                      ctx,
-                    ).colorScheme.onSurface.withValues(alpha: 0.6),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 8),
-              _sheetOption(
-                ctx,
-                icon: Lucide.Columns2,
-                label: '${AipCompare.layoutTabs}（${AipCompare.layoutTabsHint}）',
-                onTap: () => Navigator.of(ctx).pop(AipCompareLayout.tabs),
-              ),
-              _sheetDividerNoIcon(ctx),
-              _sheetOption(
-                ctx,
-                icon: Lucide.Rows2,
-                label:
-                    '${AipCompare.layoutCards}（${AipCompare.layoutCardsHint}）',
-                onTap: () => Navigator.of(ctx).pop(AipCompareLayout.cards),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-    if (choice == null || !context.mounted) return;
-    await context.read<SettingsProvider>().setAipCompareLayout(choice);
   }
 
   Future<void> _showAutoScrollSheet(BuildContext context) async {
@@ -1267,6 +1182,7 @@ Widget _sheetOption(
   BuildContext context, {
   IconData? icon,
   required String label,
+  bool selected = false,
   required VoidCallback onTap,
 }) {
   final cs = Theme.of(context).colorScheme;
@@ -1301,6 +1217,10 @@ Widget _sheetOption(
                 Expanded(
                   child: Text(label, style: TextStyle(fontSize: 15, color: c)),
                 ),
+                if (selected) ...[
+                  const SizedBox(width: 8),
+                  Icon(Lucide.Check, size: 18, color: cs.primary),
+                ],
               ],
             ),
           );

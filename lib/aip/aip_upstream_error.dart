@@ -39,9 +39,11 @@ class AipUpstreamError {
   String summary({int retries = 0}) {
     switch (kind) {
       case AipUpstreamKind.busy:
+        final hint = '请稍后重试；如果一直这样，检查一下当前分组是否可用，'
+            '或在“Pilot 配置”里试试开关“Claude Code 模拟”。';
         return retries > 0
-            ? '模型那边暂时繁忙，已经自动重试了 $retries 次还是不行。请稍后重试，或者换个模型。'
-            : '模型那边暂时繁忙，请稍后重试，或者换个模型。';
+            ? '模型那边暂时繁忙（503 / 过载），已经自动重试了 $retries 次还是不行。$hint'
+            : '模型那边暂时繁忙（503 / 过载）。$hint';
       case AipUpstreamKind.rateLimited:
         return '请求太频繁，模型那边暂时限流了。请等一会儿再试，或者换个模型。';
       case AipUpstreamKind.failed:

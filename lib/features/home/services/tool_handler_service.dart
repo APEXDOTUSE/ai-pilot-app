@@ -1,5 +1,7 @@
 // AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-20. See MODIFICATIONS.md.
 import 'package:Kelivo/aip/aip_config.dart';
+import 'package:Kelivo/aip/aip_image_gen.dart';
+import 'package:Kelivo/core/models/chat_message.dart';
 import '../../../core/services/api/request_image_context.dart';
 import '../../../core/services/api/request_tool_declarations.dart';
 import 'package:Kelivo/core/services/conversation_tool_permissions.dart';
@@ -310,8 +312,15 @@ class ToolHandlerService {
     String? conversationId,
   }) {
     final List<Map<String, dynamic>> toolDefs = <Map<String, dynamic>>[];
-    // AI Pilot：这一版是纯聊天，不向模型提供任何工具（搜索、MCP、本机工具、工作区）。
-    if (!AipFeatures.tools) return toolDefs;
+    // AI Pilot：上游工具（搜索、MCP、本机工具、工作区）都收起，只声明内置生图工具 image_gen：
+    // 账号有 GPT 分组时声明，由模型自己决定何时调用；没有就不声明。
+    if (!AipFeatures.tools) {
+      if (isToolModel(providerKey, modelId)) {
+        final imageGen = AipImageGen.toolDefinitionFor(settings);
+        if (imageGen != null) toolDefs.add(imageGen);
+      }
+      return toolDefs;
+    }
     final supportsTools = isToolModel(providerKey, modelId);
     final model = ModelSpecResolver.instance.resolve(
       settings.getProviderConfig(providerKey),
@@ -606,6 +615,18 @@ class ToolHandlerService {
       final permission = permissionFor(name, toolCallId);
       Future<Object?> execute() async {
         try {
+          if (name == AipImageGen.toolName) {
+            final chat = permissionChat;
+            final history = chat != null && conversationId != null
+                ? chat.getMessages(conversationId)
+                : const <ChatMessage>[];
+            return await AipImageGen.run(
+              settings: settings,
+              args: args,
+              messages: history,
+              toolCallId: toolCallId,
+            );
+          }
           if (name == ViewImageTool.name &&
               (args['image_id'] != null || args['path'] == null)) {
             if (args['path'] != null && args['image_id'] != null) {

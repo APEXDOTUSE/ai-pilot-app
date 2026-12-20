@@ -49,6 +49,8 @@ import '../../../core/services/app_exit_flush.dart';
 import '../../../aip/aip_diag.dart';
 import '../../../aip/aip_stall.dart';
 import '../../../aip/aip_titles.dart';
+import '../../../aip/aip_error_sink.dart';
+import '../../../aip/aip_friendly_error.dart';
 import '../../../aip/aip_upstream_error.dart';
 import '../../../core/services/mobile_background.dart';
 import '../../../core/services/logging/flutter_logger.dart';
@@ -3802,9 +3804,35 @@ class ChatActions {
     // This ensures any intermediate rebuild (e.g., from isProcessingFiles change
     // or onDone firing concurrently) still shows the correct content via the
     // notifier-based streaming path.
-    final assistantParts = await _sanitizeAssistantImageParts(
+    var assistantParts = await _sanitizeAssistantImageParts(
       _assistantPartsForState(state),
     );
+    // AI Pilot（0.2.9）：上游 200 但没有任何正文、思考、工具调用，也没有用量（0 tokens）——
+    // 以前会留下一个空气泡显示“0 tokens”，用户以为没反应。这里明确告诉用户，并记一笔错误计数。
+    final hasReasoning =
+        (streamController.reasoning[messageId]?.text.trim().isNotEmpty ??
+            false) ||
+        (streamController.reasoningSegments[messageId]?.any(
+              (seg) => seg.text.trim().isNotEmpty,
+            ) ??
+            false);
+    final isEmptyReply =
+        state.usage == null &&
+        state.totalTokens == 0 &&
+        processedContent.trim().isEmpty &&
+        !hasReasoning &&
+        assistantParts.every(
+          (part) => part is TextPart && part.text.trim().isEmpty,
+        );
+    if (isEmptyReply) {
+      AipErrorSink.report('EMPTY', 'chat');
+      assistantParts = <MessagePart>[
+        const TextPart(
+          '模型这次返回了空内容（没有正文，也没有用量）。可能是上游把这个账号的回复截断了，'
+          '请点“重新生成”再试，或换个模型。',
+        ),
+      ];
+    }
     streamController.streamingContentNotifier.updateContent(
       messageId,
       processedContent,
@@ -3940,11 +3968,18 @@ class ChatActions {
     final upstream = stallText == null && !oauthFailure
         ? AipUpstreamErrors.classify(e)
         : null;
+    // AI Pilot（0.2.9）：余额不足 / 密钥失效 / 网络连不上 / 403 也给中文原因和建议
+    final friendly = stallText == null && upstream == null && !oauthFailure
+        ? AipFriendlyErrors.classify(e)
+        : null;
     if (stallText != null) {
       errorText = stallText;
     } else if (upstream != null) {
       errorText = upstream.message(retries: state.autoRetries);
       noticeText = upstream.summary(retries: state.autoRetries);
+    } else if (friendly != null) {
+      errorText = friendly.message();
+      noticeText = friendly.summary;
     } else if (e is ImageContextBudgetException && contextProvider.mounted) {
       errorText = formatImageContextBudgetError(
         e,

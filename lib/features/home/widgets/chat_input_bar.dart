@@ -970,6 +970,8 @@ class _ChatInputBarState extends State<ChatInputBar>
   TextEditingValue? _voiceBaseValue;
   bool _ownsVoiceSession = false;
   bool _finishingVoice = false;
+  // 按住说话松手收尾时底部条上的字（“正在发送…” / “正在转文字…”）
+  String? _voiceFinishingLabel;
   // Fixed when a recording starts: whether it runs a recognizer (otherwise it
   // only records), and whether it can end as an audio attachment.
   bool _voiceTranscribes = true;
@@ -989,9 +991,34 @@ class _ChatInputBarState extends State<ChatInputBar>
   bool _holdLongEnough = false;
   OverlayEntry? _holdPanel;
   final ValueNotifier<int> _holdUi = ValueNotifier<int>(0);
+  // AI Pilot（0.2.9）：松手后的过渡（参考微信）。松手时面板不马上消失：先“正在发送…”，
+  // 发出去后变成“已发送”停一下，再淡出——用户能看清松手后的状态变化。
+  _HoldDone _holdDone = _HoldDone.none;
+  bool _holdDoneToText = false;
+  bool _holdFading = false;
+  String _holdDoneText = '';
+  Timer? _holdDoneTimer;
+  static const Duration holdDoneShow = Duration(milliseconds: 650);
+  static const Duration holdDoneFade = Duration(milliseconds: 180);
+  // 取消 / 太短：面板快速淡出（≤100ms）再收掉，不硬切
+  static const Duration holdCancelFade = Duration(milliseconds: 90);
+  int _holdFadeMs = 180;
+  Timer? _holdFadeTimer;
+  // 录音中显示已说时长（秒）；快到上限时显示倒计时，到上限自动按“松手发送”处理
+  final ValueNotifier<int> _holdSeconds = ValueNotifier<int>(0);
+  Timer? _holdSecondsTimer;
+  static const int holdMaxSeconds = 60;
+  static const int holdAutoSendSeconds = 59;
+  // 麦克风按钮长按 = 按住说话：和按住空输入框同一个 300ms 阈值
+  Timer? _micHoldTimer;
+  static const Duration micLongPress = Duration(milliseconds: 300);
+  OverlayEntry? _holdToast;
+  Timer? _holdToastTimer;
+  static const Duration holdToastShow = Duration(milliseconds: 1000);
+  static const Duration holdToastFade = Duration(milliseconds: 180);
 
-  /// 从手指按下算，按住不到这么久就松手：算“太短”，不发。
-  static const Duration holdMinDuration = Duration(milliseconds: 600);
+  /// 从手指按下算，按住不到这么久就松手：算“太短”，不发（微信约 1 秒）。
+  static const Duration holdMinDuration = Duration(milliseconds: 1000);
 
   /// 手指按下（输入框这一层或麦克风）：记下是哪根手指，从这一刻开始算按住多久。
   void _notePress(PointerDownEvent event) {
@@ -1286,17 +1313,54 @@ class _ChatInputBarState extends State<ChatInputBar>
   }
 
   /// 松手时最后一句还没定稿：最多再等这么久，等不到就发已经有的文字。
-  static const Duration holdFinalWait = Duration(seconds: 2);
+  /// 0.2.9：从 2 秒收到 0.9 秒——松手后“正在发送…”最多停约 1.2 秒就要有结果。
+  static const Duration holdFinalWait = Duration(milliseconds: 900);
 
-  /// 手指往上滑过这么多才算进了“取消 / 转文字”区。
-  static const double holdZoneLift = 72;
+  /// 两个目标（取消 / 转文字）的位置固定，不跟手指 / 键盘 / 输入法高度走
+  /// （0.2.9：之前跟着手指位置画，每次上滑“取消”按钮都在不同地方）：
+  ///   - 竖直：离屏幕底边固定 [holdTargetsBottom]；
+  ///   - 水平：“取消”固定在屏幕正中，“转文字”固定在它右边 [holdToTextGap]。
+  static const double holdTargetsBottom = 220;
+  static const double holdToTextGap = 120;
 
-  /// 上滑的同时往屏幕中间方向横移过这么多 = “转文字”；其余的上滑都是“取消”。
-  static const double holdToTextShift = 70;
+  /// 一个目标的可见框（宽 × 高）：圆 + 下面的小字。命中区就是这个框，和画出来的完全一致。
+  static const double holdTargetWidth = 96;
+  static const double holdTargetHeight = 104;
 
-  /// 手指从 [startX] 往哪边是屏幕中间（“转文字”那个圆放在这边）：1 = 右，-1 = 左。
-  static double holdToTextDirection(double startX, double width) =>
-      startX < width / 2 ? 1 : -1;
+  /// 两个目标（一行）的顶边 Y：固定离屏幕底边 [holdTargetsBottom]（矮屏至少留出顶部 120）。
+  static double holdTargetsTop(double height) =>
+      math.max(120.0, height - holdTargetsBottom);
+
+  /// “取消”圆的中心 X：屏幕正中。
+  static double holdCancelX(double width) => width / 2;
+
+  /// “转文字”圆的中心 X：取消的右边，不贴边。
+  static double holdToTextX(double width) =>
+      (width / 2 + holdToTextGap).clamp(56.0, width - 56);
+
+  /// 可见目标（也是命中区）的矩形：屏幕坐标，只跟屏幕大小有关。
+  static Rect holdTargetRect(double cx, double height) => Rect.fromLTWH(
+    cx - holdTargetWidth / 2,
+    holdTargetsTop(height),
+    holdTargetWidth,
+    holdTargetHeight,
+  );
+  static Rect holdCancelRect(double width, double height) =>
+      holdTargetRect(holdCancelX(width), height);
+  static Rect holdToTextRect(double width, double height) =>
+      holdTargetRect(holdToTextX(width), height);
+
+  /// 手指在 [global] → 落在哪个区：手指在哪个目标的框里就是哪个区，框外（包括框外 1px）都不算。
+  /// 跟按下点无关，按下点在屏幕任何地方结果都一样。
+  static _HoldZone holdZoneAt(Offset global, double width, double height) {
+    if (holdToTextRect(width, height).contains(global)) {
+      return _HoldZone.toText;
+    }
+    if (holdCancelRect(width, height).contains(global)) {
+      return _HoldZone.cancel;
+    }
+    return _HoldZone.none;
+  }
   String? _lastReportedVoiceError;
   final List<_DraftImage> _images = <_DraftImage>[];
   final Queue<_ImageProcessingTask> _imageProcessingQueue =
@@ -2137,9 +2201,16 @@ class _ChatInputBarState extends State<ChatInputBar>
     }
     _voiceLevelsVersion.dispose();
     _holdTimer?.cancel();
+    _holdDoneTimer?.cancel();
+    _holdFadeTimer?.cancel();
+    _holdSecondsTimer?.cancel();
+    _micHoldTimer?.cancel();
+    _holdToastTimer?.cancel();
     _discardPrecapture();
     _cancelRetry();
+    _hideHoldToast();
     _hideHoldPanel();
+    _holdSeconds.dispose();
     _holdUi.dispose();
     super.dispose();
   }
@@ -2198,7 +2269,7 @@ class _ChatInputBarState extends State<ChatInputBar>
     return l10n.chatInputBarHint;
   }
 
-  static const String holdTalkHint = '按住输入框说话，松手发送，上滑取消';
+  static const String holdTalkHint = '按住 说话，松开 发送，上滑 取消';
   bool _holdHintActive = false;
 
   // ---------------------------------------------------------------------------
@@ -2350,20 +2421,13 @@ class _ChatInputBarState extends State<ChatInputBar>
     );
   }
 
-  /// 按住时手指的位置 → 落在哪个区。往上滑过 [holdZoneLift] 才算进区：
-  /// 基本是竖着往上 = “取消”（圆就在手指正上方）；往上的同时朝屏幕中间横移过
-  /// [holdToTextShift] = “转文字”（圆在取消的旁边、靠屏幕中间那侧）。
+  /// 按住时手指的位置 → 落在哪个区：手指在哪个目标的框里就是哪个区（见 [holdZoneAt]）。
+  /// 两个目标的位置固定（[holdTargetsTop] / [holdCancelX] / [holdToTextX]），
+  /// 命中区就是画出来的那个框，跟手指按下的位置无关。
   _HoldZone _zoneFor(Offset global) {
-    final startY = _voiceHoldY;
-    final startX = _voiceHoldX;
-    if (startY == null || startX == null || startY - global.dy < holdZoneLift) {
-      return _HoldZone.none;
-    }
-    final width = MediaQuery.sizeOf(context).width;
-    final dir = holdToTextDirection(startX, width);
-    return (global.dx - startX) * dir >= holdToTextShift
-        ? _HoldZone.toText
-        : _HoldZone.cancel;
+    if (_voiceHoldY == null || _voiceHoldX == null) return _HoldZone.none;
+    final size = MediaQuery.sizeOf(context);
+    return holdZoneAt(global, size.width, size.height);
   }
 
   void _voiceMove(PointerMoveEvent event) {
@@ -2396,6 +2460,13 @@ class _ChatInputBarState extends State<ChatInputBar>
     try {
       unawaited(context.read<SettingsProvider>().markAipHoldTalkHintSeen());
     } catch (_) {}
+    _holdSecondsTimer?.cancel();
+    _holdSeconds.value = 0;
+    _holdSecondsTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted || _voiceHoldY == null) return;
+      _holdSeconds.value++;
+      if (_holdSeconds.value >= holdAutoSendSeconds) _autoReleaseHold();
+    });
     _showHoldPanel();
     setState(() {});
     unawaited(
@@ -2416,14 +2487,171 @@ class _ChatInputBarState extends State<ChatInputBar>
     setState(() {});
   }
 
-  void _endHoldUi() {
+  void _endHoldUi({bool keepPanel = false}) {
     _voiceHoldY = null;
     _voiceHoldX = null;
     _holdZone = _HoldZone.none;
     _holdTimer?.cancel();
     _holdTimer = null;
-    _hideHoldPanel();
+    _holdSecondsTimer?.cancel();
+    _holdSecondsTimer = null;
+    _holdSeconds.value = 0;
+    if (!keepPanel) _endHoldTransition();
     if (mounted) setState(() {});
+  }
+
+  /// 取消 / 太短：面板快速淡出（[holdCancelFade]）再收掉，收掉之后才做 [after]（比如弹“说话时间太短”）。
+  void _beginHoldCancelFade({VoidCallback? after}) {
+    _holdFadeTimer?.cancel();
+    if (_holdPanel == null) {
+      _endHoldTransition();
+      after?.call();
+      return;
+    }
+    _holdFadeMs = holdCancelFade.inMilliseconds;
+    _holdFading = true;
+    _holdUi.value++;
+    _holdFadeTimer = Timer(holdCancelFade, () {
+      _holdFadeTimer = null;
+      _endHoldTransition();
+      after?.call();
+    });
+  }
+
+  /// 太短：面板先收起，再弹微信式居中提示（两者不同时出现）。
+  void _holdTooShort() {
+    unawaited(HapticFeedback.lightImpact());
+    // 手指已经松了：按住状态先清掉（不然下一次按住会被当成“还按着”），面板留着走淡出
+    _endHoldUi(keepPanel: true);
+    unawaited(_cancelVoiceInput());
+    _beginHoldCancelFade(after: () => _showHoldToast('说话时间太短'));
+  }
+
+  /// 上滑取消：面板快速淡出，不提示、不发送。
+  void _holdCancelled() {
+    unawaited(HapticFeedback.selectionClick());
+    _endHoldUi(keepPanel: true);
+    _beginHoldCancelFade();
+    unawaited(_cancelVoiceInput());
+  }
+
+  /// 说到 60 秒上限（[holdAutoSendSeconds] 秒时触发）：自动按“松手”处理，后面手指抬起不再算数。
+  void _autoReleaseHold() {
+    if (_voiceHoldY == null) return;
+    _voicePress = null;
+    final zone = _holdZone;
+    final longEnough = _holdLongEnough;
+    _holdLongEnough = false;
+    if (!_ownsVoiceSession) {
+      _endHoldUi();
+      return;
+    }
+    if (zone == _HoldZone.cancel) {
+      _endHoldUi();
+      unawaited(_cancelVoiceInput());
+      return;
+    }
+    if (!longEnough ||
+        (widget.asrProvider?.isListening != true && _voiceEarly == null)) {
+      _endHoldUi();
+      unawaited(_cancelVoiceInput());
+      return;
+    }
+    unawaited(HapticFeedback.lightImpact());
+    _beginHoldRelease(
+      sendAfter: zone == _HoldZone.none,
+      editAfter: zone == _HoldZone.toText,
+    );
+  }
+
+  /// 松手后进入过渡：面板留着，先显示“正在发送…”。
+  void _beginHoldRelease({required bool sendAfter, required bool editAfter}) {
+    _holdDoneToText = editAfter;
+    // 松手那一刻已经出来的字先留着，等最后一句定稿再换
+    _holdDoneText = (widget.asrProvider?.transcript ?? '').trim();
+    _holdFading = false;
+    _holdFadeMs = holdDoneFade.inMilliseconds;
+    _holdDone = _HoldDone.sending;
+    _holdUi.value++;
+    _endHoldUi(keepPanel: true);
+    unawaited(_finishHold(sendAfter: sendAfter, editAfter: editAfter));
+  }
+
+  /// 过渡到“已发送 / 已转成文字”：停 [holdDoneShow] 让用户看清，再淡出收掉面板。
+  void _markHoldDone(_HoldDone value) {
+    if (_holdDone != _HoldDone.sending) return;
+    _holdDone = value;
+    _holdFading = false;
+    _holdFadeMs = holdDoneFade.inMilliseconds;
+    _holdUi.value++;
+    _holdDoneTimer?.cancel();
+    _holdDoneTimer = Timer(holdDoneShow, () {
+      if (!mounted) {
+        _endHoldTransition();
+        return;
+      }
+      _holdFadeMs = holdDoneFade.inMilliseconds;
+      _holdFading = true;
+      _holdUi.value++;
+      _holdDoneTimer = Timer(holdDoneFade, _endHoldTransition);
+    });
+  }
+
+  /// 收掉松手过渡（正常淡出结束、取消、出错都走这里）。
+  void _endHoldTransition() {
+    _holdDoneTimer?.cancel();
+    _holdDoneTimer = null;
+    _holdFadeTimer?.cancel();
+    _holdFadeTimer = null;
+    _holdFadeMs = holdDoneFade.inMilliseconds;
+    final had = _holdDone != _HoldDone.none || _holdPanel != null;
+    _holdDone = _HoldDone.none;
+    _holdDoneToText = false;
+    _holdFading = false;
+    _holdDoneText = '';
+    _hideHoldPanel();
+    if (had && mounted) setState(() {});
+  }
+
+  /// 微信式的居中深色小提示（如“说话时间太短”），淡入、停一会儿、淡出。
+  void _showHoldToast(String message) {
+    if (!mounted) return;
+    _hideHoldToast();
+    final overlay = Overlay.maybeOf(context, rootOverlay: true);
+    if (overlay == null) {
+      showAppSnackBar(
+        context,
+        message: message,
+        type: NotificationType.warning,
+        duration: const Duration(seconds: 2),
+      );
+      return;
+    }
+    final entry = OverlayEntry(
+      builder: (_) => _HoldToast(
+        message: message,
+        show: holdToastShow,
+        fade: holdToastFade,
+      ),
+    );
+    _holdToast = entry;
+    overlay.insert(entry);
+    _holdToastTimer = Timer(
+      holdToastShow + holdToastFade + const Duration(milliseconds: 40),
+      _hideHoldToast,
+    );
+  }
+
+  void _hideHoldToast() {
+    _holdToastTimer?.cancel();
+    _holdToastTimer = null;
+    final entry = _holdToast;
+    _holdToast = null;
+    if (entry == null) return;
+    try {
+      entry.remove();
+    } catch (_) {}
+    entry.dispose();
   }
 
   void _voiceRelease(PointerEvent event) {
@@ -2442,28 +2670,29 @@ class _ChatInputBarState extends State<ChatInputBar>
         : _zoneFor(event.position);
     final longEnough = _holdLongEnough;
     _holdLongEnough = false;
-    _endHoldUi();
-    if (_finishingVoice) return;
+    if (_finishingVoice) {
+      _endHoldUi();
+      return;
+    }
     if (_holdNetFailed) {
       // 按着的时候就连不上（飞行模式等）：本机录到松手 + 尾音，再用完整录音给“重试”
       if (zone == _HoldZone.cancel) {
-        unawaited(_cancelVoiceInput());
+        _endHoldUi();
+        _holdCancelled();
         return;
       }
       if (!longEnough) {
-        unawaited(_cancelVoiceInput());
-        showAppSnackBar(
-          context,
-          message: '说话时间太短',
-          type: NotificationType.warning,
-          duration: const Duration(seconds: 2),
-        );
+        _endHoldUi();
+        _holdTooShort();
         return;
       }
+      _endHoldUi();
+      unawaited(HapticFeedback.lightImpact());
       unawaited(_finishHoldOffline());
       return;
     }
     if (!_ownsVoiceSession) {
+      _endHoldUi();
       // 按着的时候识别已经被结束了（服务那边停了、额度 / 时长到了）：说清楚为什么没发
       if (zone != _HoldZone.cancel && _controller.text.trim().isNotEmpty) {
         _holdNotice('识别已结束，文字留在输入框，未发送');
@@ -2471,30 +2700,25 @@ class _ChatInputBarState extends State<ChatInputBar>
       return;
     }
     if (zone == _HoldZone.cancel) {
-      unawaited(_cancelVoiceInput());
+      _holdCancelled();
       return;
     }
     if (!longEnough) {
-      unawaited(_cancelVoiceInput());
-      showAppSnackBar(
-        context,
-        message: '说话时间太短',
-        type: NotificationType.warning,
-        duration: const Duration(seconds: 2),
-      );
+      _holdTooShort();
       return;
     }
     if (widget.asrProvider?.isListening != true && _voiceEarly == null) {
       // 还没连上就松手了，而且是连上才开始录的：什么都没录到
+      _endHoldUi();
       unawaited(_cancelVoiceInput());
       _reportNoSpeech();
       return;
     }
-    unawaited(
-      _finishHold(
-        sendAfter: zone == _HoldZone.none,
-        editAfter: zone == _HoldZone.toText,
-      ),
+    // 松手发送 / 转文字：轻触感 + 面板留在原地显示“正在发送… / 正在转文字…”
+    unawaited(HapticFeedback.lightImpact());
+    _beginHoldRelease(
+      sendAfter: zone == _HoldZone.none,
+      editAfter: zone == _HoldZone.toText,
     );
   }
 
@@ -2509,6 +2733,7 @@ class _ChatInputBarState extends State<ChatInputBar>
         !mounted || serial != _voiceSessionSerial || !_ownsVoiceSession;
     // 这段时间按钮都不能点（和“正在结束”一样）
     _finishingVoice = true;
+    _voiceFinishingLabel = sendAfter ? '正在发送…' : '正在转文字…';
     setState(() {});
     await Future<void>.delayed(holdTail);
     final early = _voiceEarly;
@@ -2525,8 +2750,10 @@ class _ChatInputBarState extends State<ChatInputBar>
     }
     if (gone()) return;
     _finishingVoice = false;
+    _voiceFinishingLabel = null;
     final asr = widget.asrProvider;
     if (asr?.isListening != true) {
+      _endHoldTransition();
       if (asr != null && !asr.isActive) {
         // 识别自己结束了（服务那边停了）：和平常一样处理（文字留着、给提示）
         _handleAsrChanged();
@@ -2551,6 +2778,7 @@ class _ChatInputBarState extends State<ChatInputBar>
     bool gone() =>
         !mounted || serial != _voiceSessionSerial || !_ownsVoiceSession;
     _finishingVoice = true;
+    _voiceFinishingLabel = '正在发送…';
     setState(() {});
     await Future<void>.delayed(holdTail);
     final early = _voiceEarly;
@@ -2560,6 +2788,7 @@ class _ChatInputBarState extends State<ChatInputBar>
     }
     if (gone()) return;
     _finishingVoice = false;
+    _voiceFinishingLabel = null;
     _holdNetFailed = false;
     final audio = early?.takeRecording();
     _stopVoiceLevelSampling();
@@ -2579,14 +2808,23 @@ class _ChatInputBarState extends State<ChatInputBar>
     final entry = OverlayEntry(
       builder: (_) => IgnorePointer(
         child: ListenableBuilder(
-          listenable: Listenable.merge([_holdUi, ?asr]),
+          listenable: Listenable.merge([
+            _holdUi,
+            _holdSeconds,
+            ?asr,
+          ]),
           builder: (context, _) => _HoldToTalkPanel(
             zone: _holdZone,
-            startY: _voiceHoldY,
-            startX: _voiceHoldX,
-            transcript: asr?.transcript ?? '',
+            transcript: _holdDone == _HoldDone.none
+                ? asr?.transcript ?? ''
+                : _holdDoneText,
             levels: _voiceLevels,
             levelsVersion: _voiceLevelsVersion,
+            done: _holdDone,
+            toText: _holdDoneToText,
+            fading: _holdFading,
+            fadeMs: _holdFadeMs,
+            seconds: _holdSeconds.value,
           ),
         ),
       ),
@@ -2666,27 +2904,52 @@ class _ChatInputBarState extends State<ChatInputBar>
         onTap: enabled ? () => unawaited(_startVoiceInput()) : null,
       );
     }
+    // 0.2.9：轻点 / 按住分开，阈值和按住输入框一样（[micLongPress] = 300ms）：
+    //   按下不到 300ms 松手 = 轻点 → 点按模式（开始常驻录音，点“完成”结束）；
+    //   按住 300ms = 按住说话（同一条状态机：松手发送、上滑取消 / 转文字）；
+    //   按住 300ms～[holdMinDuration] 松手 = “说话时间太短”，不会误进点按模式。
     return Listener(
-      onPointerDown: _notePress,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: enabled ? () => unawaited(_startVoiceInput()) : null,
-        // 按住麦克风 = 按住说话（和按住空输入框同一条路：松手发送、上滑取消 / 转文字）
-        onLongPressStart: !enabled
-            ? null
-            : (details) => _beginHold(details.globalPosition),
-        child: Tooltip(
-          message: label,
-          triggerMode: TooltipTriggerMode.manual,
-          child: SizedBox.square(
-            dimension: 36,
-            child: Icon(
-              Lucide.Mic,
-              size: 21,
-              color: Theme.of(
-                context,
-              ).colorScheme.onSurface.withValues(alpha: enabled ? .72 : .28),
-            ),
+      key: const ValueKey('aip-voice-mic'),
+      behavior: HitTestBehavior.opaque,
+      onPointerDown: enabled
+          ? (event) {
+              _notePress(event);
+              _micHoldTimer?.cancel();
+              _micHoldTimer = Timer(micLongPress, () {
+                _micHoldTimer = null;
+                if (!mounted || _voicePress != event.pointer) return;
+                if (_voiceHoldY != null) return;
+                _beginHold(event.position);
+              });
+            }
+          : null,
+      onPointerUp: enabled
+          ? (event) {
+              final timer = _micHoldTimer;
+              _micHoldTimer = null;
+              if (timer == null || !timer.isActive) return; // 已经是按住说话
+              timer.cancel();
+              // 没到长按就松手 = 轻点：点按模式（按住层那边的 _voiceRelease 会丢掉提前录的）
+              if (_voicePress == event.pointer && _voiceHoldY == null) {
+                unawaited(_startVoiceInput());
+              }
+            }
+          : null,
+      onPointerCancel: (_) {
+        _micHoldTimer?.cancel();
+        _micHoldTimer = null;
+      },
+      child: Tooltip(
+        message: label,
+        triggerMode: TooltipTriggerMode.manual,
+        child: SizedBox.square(
+          dimension: 36,
+          child: Icon(
+            Lucide.Mic,
+            size: 21,
+            color: Theme.of(
+              context,
+            ).colorScheme.onSurface.withValues(alpha: enabled ? .72 : .28),
           ),
         ),
       ),
@@ -2909,12 +3172,13 @@ class _ChatInputBarState extends State<ChatInputBar>
           _isNetworkFailure(errorObject) && asr.transcript.trim().isEmpty
           ? early?.takeRecording()
           : null;
-      if (_voiceHoldY != null) _endHoldUi();
+      if (_voiceHoldY != null || _holdDone != _HoldDone.none) _endHoldUi();
       _stopVoiceLevelSampling();
       _voiceBaseValue = null;
       _ownsVoiceSession = false;
       _dropVoiceEarly();
       _finishingVoice = false;
+      _voiceFinishingLabel = null;
       _voiceLevels.clear();
       // AI Pilot：我们自己的错误带着完整的中文说明，原样显示；已经识别的文字留在输入框里
       if (retryAudio != null && retryAudio.isNotEmpty) {
@@ -3017,7 +3281,13 @@ class _ChatInputBarState extends State<ChatInputBar>
     _holdZone = _HoldZone.none;
     _holdTimer?.cancel();
     _holdTimer = null;
-    _hideHoldPanel();
+    _holdSecondsTimer?.cancel();
+    _holdSecondsTimer = null;
+    _holdSeconds.value = 0;
+    _micHoldTimer?.cancel();
+    _micHoldTimer = null;
+    _hideHoldToast();
+    _endHoldTransition();
     if (!_ownsVoiceSession) return;
     _voiceSessionSerial++;
     _stopVoiceLevelSampling();
@@ -3025,6 +3295,7 @@ class _ChatInputBarState extends State<ChatInputBar>
     _ownsVoiceSession = false;
     _dropVoiceEarly();
     _finishingVoice = false;
+    _voiceFinishingLabel = null;
     _savingVoiceAudio = false;
     _voiceLevels.clear();
     final asr = widget.asrProvider;
@@ -3035,6 +3306,7 @@ class _ChatInputBarState extends State<ChatInputBar>
 
   Future<void> _cancelVoiceInput() async {
     _holdNetFailed = false;
+    _endHoldTransition();
     if (!_ownsVoiceSession) return;
     _voiceSessionSerial++;
     _stopVoiceLevelSampling();
@@ -3044,6 +3316,7 @@ class _ChatInputBarState extends State<ChatInputBar>
     _ownsVoiceSession = false;
     _dropVoiceEarly();
     _finishingVoice = false;
+    _voiceFinishingLabel = null;
     _voiceLevels.clear();
     if (original != null) _controller.value = original;
     if (mounted) setState(() {});
@@ -3094,7 +3367,12 @@ class _ChatInputBarState extends State<ChatInputBar>
       }
       if (superseded()) return;
       _applyVoiceTranscript(transcript);
-      final detectedSpeech = transcript.trim().isNotEmpty;
+      final spoken = transcript.trim();
+      final detectedSpeech = spoken.isNotEmpty;
+      // 按住说话松手后的过渡（面板正显示“正在发送…”）
+      final holdTransition =
+          finalWait != null && _holdDone == _HoldDone.sending;
+      if (holdTransition) _holdDoneText = spoken;
       // 按住说话没识别出文字：录音先拿出来留给“重试”（下面结束时会把它清掉）
       final retryAudio = finalWait != null && !detectedSpeech
           ? early?.takeRecording()
@@ -3103,11 +3381,13 @@ class _ChatInputBarState extends State<ChatInputBar>
       _ownsVoiceSession = false;
       _dropVoiceEarly();
       _finishingVoice = false;
+      _voiceFinishingLabel = null;
       _voiceLevels.clear();
       setState(() {});
       _ensureCaretVisible();
       if (!detectedSpeech) {
         if (finalWait != null) {
+          if (holdTransition) _endHoldTransition();
           // 按住说话：说清楚这次为什么没发；等不到结果多半是网络不好
           _offerRetry(
             retryAudio,
@@ -3118,11 +3398,20 @@ class _ChatInputBarState extends State<ChatInputBar>
         }
       } else if (sendAfter && _controller.text.trim().isNotEmpty) {
         if (finalWait != null && _hasUnreadyAttachments) {
+          if (holdTransition) _endHoldTransition();
           _holdNotice('附件处理中，文字留在输入框，未发送');
         } else if (finalWait != null && (_composerLocked || _isSubmitting)) {
+          if (holdTransition) _endHoldTransition();
           _holdNotice('文字留在输入框里，这次没有发送');
         } else {
-          await _handleSend();
+          final accepted = await _handleSend();
+          if (holdTransition) {
+            if (accepted) {
+              _markHoldDone(_HoldDone.sent);
+            } else {
+              _endHoldTransition();
+            }
+          }
         }
       } else if (editAfter) {
         // 转文字：文字留在输入框，直接进入编辑
@@ -3132,9 +3421,14 @@ class _ChatInputBarState extends State<ChatInputBar>
         } else {
           widget.focusNode?.requestFocus();
         }
+        if (holdTransition) _markHoldDone(_HoldDone.edited);
+      } else if (holdTransition) {
+        _endHoldTransition();
       }
     } catch (error) {
       if (superseded()) return;
+      _endHoldTransition();
+      _voiceFinishingLabel = null;
       if (_ownsVoiceSession) {
         _voiceBaseValue = null;
         _ownsVoiceSession = false;
@@ -3146,6 +3440,7 @@ class _ChatInputBarState extends State<ChatInputBar>
     } finally {
       if (!superseded()) {
         _finishingVoice = false;
+        _voiceFinishingLabel = null;
         setState(() {});
       }
     }
@@ -3312,6 +3607,8 @@ class _ChatInputBarState extends State<ChatInputBar>
     final canFinish =
         widget.asrProvider?.isListening == true && !_finishingVoice;
     if (_voiceHoldY != null && !_finishingVoice) {
+      // 0.2.9：按住说话时波形和提示都在上面的大面板里，底栏只留一句居中的状态字
+      // （不重复画波形，窄屏也不会溢出）
       final cancel = _holdZone == _HoldZone.cancel;
       final color = cancel
           ? theme.colorScheme.error
@@ -3319,24 +3616,21 @@ class _ChatInputBarState extends State<ChatInputBar>
       return SizedBox(
         key: const ValueKey('aip-voice-hold'),
         height: 32,
-        child: Row(
-          children: [
-            Icon(cancel ? Lucide.X : Lucide.Mic, size: 20, color: color),
-            const SizedBox(width: 10),
-            Expanded(
-              child: ValueListenableBuilder<int>(
-                valueListenable: _voiceLevelsVersion,
-                builder: (context, _, _) =>
-                    _VoiceWaveform(levels: _voiceLevels, color: color),
-              ),
+        child: Center(
+          child: Text(
+            switch (_holdZone) {
+              _HoldZone.cancel => '松开 取消',
+              _HoldZone.toText => '松开 转文字',
+              _HoldZone.none => '松开 发送 · 上滑 取消',
+            },
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 14,
+              fontWeight: AppFontWeights.semibold,
+              color: color,
             ),
-            const SizedBox(width: 10),
-            Text(switch (_holdZone) {
-              _HoldZone.cancel => '松开取消',
-              _HoldZone.toText => '松开转文字',
-              _HoldZone.none => '松开发送 · 上滑取消',
-            }, style: TextStyle(fontSize: 13, color: color)),
-          ],
+          ),
         ),
       );
     }
@@ -3370,7 +3664,8 @@ class _ChatInputBarState extends State<ChatInputBar>
                         key: const ValueKey('voice-transcribing-indicator'),
                         label: _savingVoiceAudio
                             ? l10n.chatInputBarVoiceSavingAudio
-                            : l10n.chatInputBarVoiceTranscribing,
+                            : (_voiceFinishingLabel ??
+                                  l10n.chatInputBarVoiceTranscribing),
                         color: theme.colorScheme.onSurface.withValues(
                           alpha: 0.72,
                         ),
@@ -3459,13 +3754,14 @@ class _ChatInputBarState extends State<ChatInputBar>
     );
   }
 
-  Future<void> _handleSend({TextEditingValue? orderedValue}) async {
+  /// 发送当前输入。返回是否被接受（已发出或进了队列）；被拒的草稿会放回输入框。
+  Future<bool> _handleSend({TextEditingValue? orderedValue}) async {
     final controller = _controller;
     if (orderedValue == null && controller is MessageEditingController) {
-      if (controller.isInputPaused) return;
+      if (controller.isInputPaused) return false;
       if (controller.hasNativeInput) {
         await controller.performCommand('submit');
-        return;
+        return false;
       }
     }
     if (_composerLocked ||
@@ -3473,7 +3769,7 @@ class _ChatInputBarState extends State<ChatInputBar>
         _hasUnreadyAttachments ||
         _ownsVoiceSession ||
         _finishingVoice) {
-      return;
+      return false;
     }
     // AI Pilot：发送前再核对一次图片张数。正常情况下加图片时就已经收住了；
     // 这里兜的是旧版本留下的草稿、重新编辑一条旧消息这类绕过入口的情况。
@@ -3486,7 +3782,7 @@ class _ChatInputBarState extends State<ChatInputBar>
       } else {
         _showImageLimitNotice(AipImageLimit.overMessage(_images.length));
       }
-      return;
+      return false;
     }
     if (_docs.any(
       (doc) =>
@@ -3498,7 +3794,7 @@ class _ChatInputBarState extends State<ChatInputBar>
         message: AppLocalizations.of(context)!.composerDraftMissingFile,
         type: NotificationType.warning,
       );
-      return;
+      return false;
     }
     final submittedValue = orderedValue ?? _controller.value;
     if (_controller is QuoteEditingController &&
@@ -3508,7 +3804,7 @@ class _ChatInputBarState extends State<ChatInputBar>
         context,
         message: AppLocalizations.of(context)!.quoteLimit,
       );
-      return;
+      return false;
     }
     final submittedText = submittedValue.text;
     final send = widget.onSend;
@@ -3517,7 +3813,7 @@ class _ChatInputBarState extends State<ChatInputBar>
         _images.isEmpty &&
         _docs.isEmpty &&
         _uiContext == null) {
-      return;
+      return false;
     }
     final submissionTarget = (widget.mediaController ?? _ownedNativeMedia)
         .capture();
@@ -3540,7 +3836,7 @@ class _ChatInputBarState extends State<ChatInputBar>
           null;
     } catch (_) {
       _isSubmitting = false;
-      return;
+      return false;
     }
     // Attachments leave the composer with the text, not when the send future
     // completes: that future now resolves at send time, but the draft must not
@@ -3579,6 +3875,7 @@ class _ChatInputBarState extends State<ChatInputBar>
       );
     }
 
+    var accepted = false;
     try {
       final ChatInputSubmissionResult result;
       try {
@@ -3600,9 +3897,9 @@ class _ChatInputBarState extends State<ChatInputBar>
         await restoreRejected();
         // Persistent submissions report storage errors next to the editor.
         if (!persistentSubmission) rethrow;
-        return;
+        return false;
       }
-      final accepted =
+      accepted =
           result == ChatInputSubmissionResult.sent ||
           result == ChatInputSubmissionResult.queued;
       if (accepted) {
@@ -3617,9 +3914,11 @@ class _ChatInputBarState extends State<ChatInputBar>
           ),
         );
       }
-      if (!mounted || submitSerial != _submitSerial) return;
+      if (!mounted || submitSerial != _submitSerial) return accepted;
       if (accepted) {
-        if (_draftReplacementRevision != submittedDraftRevision) return;
+        if (_draftReplacementRevision != submittedDraftRevision) {
+          return accepted;
+        }
         widget.mediaController?.sharedDraftAction.value = null;
         _discardImageState(submittedImageIds);
         setState(() {});
@@ -3645,6 +3944,7 @@ class _ChatInputBarState extends State<ChatInputBar>
         _isSubmitting = false;
       }
     }
+    return accepted;
   }
 
   /// Puts a rejected submission back into the composer: text first, then the
@@ -6903,148 +7203,335 @@ class _CompactSendButton extends StatelessWidget {
 /// 按住说话时手指落在哪个区。
 enum _HoldZone { none, cancel, toText }
 
+/// 按住说话松手后的过渡阶段（参考微信）：先“正在发送…”，再“已发送”，然后淡出。
+enum _HoldDone { none, sending, sent, edited }
+
 /// 按住说话时盖在整个屏幕上的大面板（不接手势，手势还在输入栏那边）：
-/// 中间是边说边出的文字和音量波形，上面左右两个圆：取消（左）、转文字（右），最下面一句“松开发送”。
+/// 中间是边说边出的文字和音量波形，上面左右两个圆：取消（左）、转文字（右），最下面一句“松开 发送”。
+/// 松手后（0.2.9，参考微信）面板不马上消失：先“正在发送…”，再“已发送”，停一下淡出。
 class _HoldToTalkPanel extends StatelessWidget {
   const _HoldToTalkPanel({
     required this.zone,
-    required this.startY,
-    required this.startX,
     required this.transcript,
     required this.levels,
     required this.levelsVersion,
+    required this.done,
+    required this.toText,
+    required this.fading,
+    required this.fadeMs,
+    required this.seconds,
   });
 
   final _HoldZone zone;
-  final double? startY;
-  final double? startX;
   final String transcript;
   final List<double> levels;
   final ValueListenable<int> levelsVersion;
+  final _HoldDone done;
+  final bool toText;
+  final bool fading;
+  final int fadeMs;
+  final int seconds;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final size = MediaQuery.sizeOf(context);
-    final cancel = zone == _HoldZone.cancel;
+    final recording = done == _HoldDone.none;
+    final cancel = recording && zone == _HoldZone.cancel;
     final accent = cancel ? theme.colorScheme.error : theme.colorScheme.primary;
-    // 两个圆放在手指上方：比进区的高度再高一点，手指往上一滑就能碰到
-    final fingerY = startY ?? size.height - 80;
-    final targetsY = (fingerY - _ChatInputBarState.holdZoneLift - 96).clamp(
-      120.0,
-      size.height - 220,
-    );
-    final fingerX = startX ?? size.width / 2;
-    final dir = _ChatInputBarState.holdToTextDirection(fingerX, size.width);
-    final cancelX = fingerX.clamp(56.0, size.width - 56);
-    final toTextX = (cancelX + dir * 120).clamp(56.0, size.width - 56);
+    // 两个目标的位置固定（只跟屏幕大小有关，不跟手指 / 键盘高度走）：
+    // 取消在屏幕正中，“转文字”在它右边；命中区就是这两个框（见 holdZoneAt）。
+    final targetsY = _ChatInputBarState.holdTargetsTop(size.height);
+    final cancelX = _ChatInputBarState.holdCancelX(size.width);
+    final toTextX = _ChatInputBarState.holdToTextX(size.width);
     final text = transcript.trim();
     final label = switch (zone) {
       _HoldZone.cancel => '松开 取消',
       _HoldZone.toText => '松开 转文字（不发送）',
       _HoldZone.none => '松开 发送',
     };
-    return Material(
-      type: MaterialType.transparency,
-      child: Stack(
-        children: [
-          Positioned.fill(
-            child: ColoredBox(color: Colors.black.withValues(alpha: .45)),
+    final sending = done == _HoldDone.sending;
+    final statusLabel = switch (done) {
+      _HoldDone.sending => toText ? '正在转文字…' : '正在发送…',
+      _HoldDone.sent => '已发送',
+      _HoldDone.edited => '已转成文字',
+      _HoldDone.none => '',
+    };
+    // 录音时长 + 快到上限时的倒计时（60 秒上限）
+    final remaining = _ChatInputBarState.holdMaxSeconds - seconds;
+    final elapsedLabel =
+        '${(seconds ~/ 60).toString().padLeft(2, '0')}:${(seconds % 60).toString().padLeft(2, '0')}';
+    final countdownLabel = remaining > 0 && remaining <= 10
+        ? '还可以说 $remaining 秒'
+        : '';
+    final onCard = theme.colorScheme.onPrimaryContainer;
+    final textStyle = TextStyle(
+      fontSize: 18,
+      height: 1.4,
+      color: text.isEmpty ? onCard.withValues(alpha: .6) : onCard,
+    );
+    final cardText = ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: size.height * .28),
+      child: SingleChildScrollView(
+        reverse: true,
+        child: Text(
+          text.isEmpty ? (recording ? '请说话…' : '') : text,
+          key: const ValueKey('aip-hold-text'),
+          style: textStyle,
+        ),
+      ),
+    );
+    final recordingContent = Column(
+      key: const ValueKey('aip-hold-recording'),
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        cardText,
+        const SizedBox(height: 10),
+        SizedBox(
+          height: 28,
+          child: ValueListenableBuilder<int>(
+            valueListenable: levelsVersion,
+            builder: (context, _, _) =>
+                _VoiceWaveform(levels: levels, color: accent),
           ),
-          // 文字 + 波形
-          Positioned(
-            left: 24,
-            right: 24,
-            bottom: size.height - targetsY + 56,
-            child: Semantics(
-              liveRegion: true,
-              label: text.isEmpty ? label : text,
-              child: Container(
-                key: const ValueKey('aip-hold-panel'),
-                padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
-                decoration: BoxDecoration(
-                  color: cancel
-                      ? theme.colorScheme.errorContainer
-                      : theme.colorScheme.primaryContainer,
-                  borderRadius: BorderRadius.circular(18),
+        ),
+        const SizedBox(height: 6),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Text(
+              elapsedLabel,
+              key: const ValueKey('aip-hold-duration'),
+              style: TextStyle(
+                fontSize: 12,
+                color: onCard.withValues(alpha: .65),
+              ),
+            ),
+            if (countdownLabel.isNotEmpty) ...[
+              const SizedBox(width: 8),
+              Text(
+                countdownLabel,
+                key: const ValueKey('aip-hold-countdown'),
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: theme.colorScheme.error,
                 ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    ConstrainedBox(
-                      constraints: BoxConstraints(maxHeight: size.height * .28),
-                      child: SingleChildScrollView(
-                        reverse: true,
-                        child: Text(
-                          text.isEmpty ? '请说话…' : text,
-                          key: const ValueKey('aip-hold-text'),
-                          style: TextStyle(
-                            fontSize: 18,
-                            height: 1.4,
-                            color: text.isEmpty
-                                ? theme.colorScheme.onPrimaryContainer
-                                      .withValues(alpha: .6)
-                                : theme.colorScheme.onPrimaryContainer,
-                          ),
-                        ),
-                      ),
+              ),
+            ],
+          ],
+        ),
+      ],
+    );
+    final doneContent = Column(
+      key: const ValueKey('aip-hold-done'),
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (text.isNotEmpty) ...[cardText, const SizedBox(height: 10)],
+        Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            if (sending)
+              SizedBox(
+                width: 16,
+                height: 16,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: accent,
+                ),
+              )
+            else
+              Icon(Lucide.Check, size: 17, color: accent),
+            const SizedBox(width: 7),
+            Text(
+              statusLabel,
+              key: const ValueKey('aip-hold-status'),
+              style: TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w600,
+                color: onCard.withValues(alpha: .85),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 2),
+      ],
+    );
+    return AnimatedOpacity(
+      opacity: fading ? 0 : 1,
+      duration: Duration(milliseconds: fadeMs),
+      curve: Curves.easeOut,
+      child: Material(
+        type: MaterialType.transparency,
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: ColoredBox(color: Colors.black.withValues(alpha: .45)),
+            ),
+            // 文字 + 波形 + 时长（松手后换成“正在发送… / 已发送”）
+            Positioned(
+              left: 24,
+              right: 24,
+              bottom: size.height - targetsY + 56,
+              child: Semantics(
+                liveRegion: true,
+                label: text.isNotEmpty
+                    ? text
+                    : recording
+                    ? '$label，$elapsedLabel'
+                    : statusLabel,
+                child: Container(
+                  key: const ValueKey('aip-hold-panel'),
+                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+                  decoration: BoxDecoration(
+                    color: cancel
+                        ? theme.colorScheme.errorContainer
+                        : theme.colorScheme.primaryContainer,
+                    borderRadius: BorderRadius.circular(18),
+                  ),
+                  child: AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 160),
+                    layoutBuilder: (currentChild, previousChildren) => Stack(
+                      alignment: Alignment.center,
+                      children: <Widget>[
+                        ...previousChildren,
+                        if (currentChild != null) currentChild,
+                      ],
                     ),
-                    const SizedBox(height: 10),
-                    SizedBox(
-                      height: 28,
-                      child: ValueListenableBuilder<int>(
-                        valueListenable: levelsVersion,
-                        builder: (context, _, _) =>
-                            _VoiceWaveform(levels: levels, color: accent),
-                      ),
-                    ),
-                  ],
+                    child: recording ? recordingContent : doneContent,
+                  ),
                 ),
               ),
             ),
-          ),
-          // 两个目标：取消在手指正上方，转文字在它旁边（靠屏幕中间那侧）
-          Positioned(
-            left: cancelX - 48,
-            top: targetsY,
-            width: 96,
-            child: _HoldTarget(
-              key: const ValueKey('aip-hold-cancel'),
-              icon: Lucide.X,
-              label: '上滑取消',
-              active: zone == _HoldZone.cancel,
-              color: theme.colorScheme.error,
+            // 两个目标固定位置：取消在屏幕正中，转文字在它右边。松手后收掉。
+            AnimatedOpacity(
+              opacity: recording ? 1 : 0,
+              duration: const Duration(milliseconds: 120),
+              child: Stack(
+                children: [
+                  Positioned(
+                    left: cancelX - _ChatInputBarState.holdTargetWidth / 2,
+                    top: targetsY,
+                    width: _ChatInputBarState.holdTargetWidth,
+                    height: _ChatInputBarState.holdTargetHeight,
+                    child: _HoldTarget(
+                      key: const ValueKey('aip-hold-cancel'),
+                      icon: Lucide.X,
+                      label: '上滑 取消',
+                      active: zone == _HoldZone.cancel,
+                      color: theme.colorScheme.error,
+                    ),
+                  ),
+                  Positioned(
+                    left: toTextX - _ChatInputBarState.holdTargetWidth / 2,
+                    top: targetsY,
+                    width: _ChatInputBarState.holdTargetWidth,
+                    height: _ChatInputBarState.holdTargetHeight,
+                    child: _HoldTarget(
+                      key: const ValueKey('aip-hold-totext'),
+                      icon: Lucide.Type,
+                      label: '转文字',
+                      active: zone == _HoldZone.toText,
+                      color: theme.colorScheme.primary,
+                    ),
+                  ),
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    top:
+                        targetsY +
+                        _ChatInputBarState.holdTargetHeight +
+                        4,
+                    child: Text(
+                      label,
+                      key: const ValueKey('aip-hold-label'),
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
-          ),
-          Positioned(
-            left: toTextX - 48,
-            top: targetsY,
-            width: 96,
-            child: _HoldTarget(
-              key: const ValueKey('aip-hold-totext'),
-              icon: Lucide.Type,
-              label: '转文字',
-              active: zone == _HoldZone.toText,
-              color: theme.colorScheme.primary,
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 微信式居中深色小提示（如“说话时间太短”）：淡入、停 [show]，再淡出 [fade]。
+class _HoldToast extends StatefulWidget {
+  const _HoldToast({
+    required this.message,
+    required this.show,
+    required this.fade,
+  });
+
+  final String message;
+  final Duration show;
+  final Duration fade;
+
+  @override
+  State<_HoldToast> createState() => _HoldToastState();
+}
+
+class _HoldToastState extends State<_HoldToast>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: widget.fade,
+  );
+  Timer? _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller.forward();
+    _timer = Timer(widget.show, () {
+      if (mounted) _controller.reverse();
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return IgnorePointer(
+      child: Semantics(
+        liveRegion: true,
+        label: widget.message,
+        child: Center(
+        child: FadeTransition(
+          opacity: _controller,
+          child: Container(
+            key: const ValueKey('aip-hold-toast'),
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+            decoration: BoxDecoration(
+              color: Colors.black.withValues(alpha: .78),
+              borderRadius: BorderRadius.circular(10),
             ),
-          ),
-          Positioned(
-            left: 0,
-            right: 0,
-            top: targetsY + 92,
             child: Text(
-              label,
-              key: const ValueKey('aip-hold-label'),
-              textAlign: TextAlign.center,
+              widget.message,
               style: const TextStyle(
                 color: Colors.white,
                 fontSize: 15,
-                fontWeight: FontWeight.w600,
+                height: 1.2,
               ),
             ),
           ),
-        ],
+        ),
+        ),
       ),
     );
   }
@@ -7066,33 +7553,40 @@ class _HoldTarget extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // 框的大小固定（96×104，见 holdTargetWidth / holdTargetHeight）：圆放大时框不变，
+    // 圆始终在框里垂直居中，命中区（= 这个框）也就始终和画出来的一致。
     final d = active ? 76.0 : 60.0;
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        AnimatedContainer(
-          duration: const Duration(milliseconds: 120),
-          width: d,
-          height: d,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: active ? color : Colors.white.withValues(alpha: .18),
+    return SizedBox.expand(
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          AnimatedContainer(
+            duration: const Duration(milliseconds: 120),
+            width: d,
+            height: d,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: active ? color : Colors.white.withValues(alpha: .18),
+            ),
+            child: Icon(
+              icon,
+              size: active ? 32 : 26,
+              color: active ? Colors.white : Colors.white70,
+            ),
           ),
-          child: Icon(
-            icon,
-            size: active ? 32 : 26,
-            color: active ? Colors.white : Colors.white70,
+          const SizedBox(height: 6),
+          Text(
+            label,
+            maxLines: 1,
+            softWrap: false,
+            style: TextStyle(
+              color: active ? Colors.white : Colors.white70,
+              fontSize: 13,
+              height: 1.2,
+            ),
           ),
-        ),
-        const SizedBox(height: 6),
-        Text(
-          label,
-          style: TextStyle(
-            color: active ? Colors.white : Colors.white70,
-            fontSize: 13,
-          ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }

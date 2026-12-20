@@ -140,9 +140,9 @@ class _AipModelPickerSheetState extends State<AipModelPickerSheet> {
   bool _isSelected(_Entry e, String currentKey) =>
       _compareOn ? _isPicked(e) : e.key == currentKey;
 
-  /// 对比开着、已经勾满两个时，别的型号变灰。
-  bool _isDimmed(_Entry e) =>
-      _compareOn && _picked.length >= AipCompare.maxModels && !_isPicked(e);
+  /// 对比开着、已经勾满两个时，别的型号不再变灰：
+  /// 点一个新的是把“对比的那个”（第二个）换掉，主模型不动。
+  bool _isDimmed(_Entry e) => false;
 
   Future<void> _applyCompare() async {
     final compare = widget.compare;
@@ -188,13 +188,10 @@ class _AipModelPickerSheetState extends State<AipModelPickerSheet> {
       Haptics.soft();
       setState(() => _picked = [..._picked, ref]);
     } else {
-      Haptics.light();
-      showAppSnackBar(
-        context,
-        message: '最多同时问两个模型：先点掉一个再选',
-        type: NotificationType.info,
-      );
-      return;
+      // 已经满两个：新点的直接顶替“对比的那个”（第二个），主模型（第一个）不变。
+      // 之前这里只弹提示、不改选择，用户点自己想对比的型号没反应，选择一直停在自动配的那一对上。
+      Haptics.soft();
+      setState(() => _picked = [..._picked]..[AipCompare.maxModels - 1] = ref);
     }
     unawaited(_applyCompare());
   }
@@ -911,6 +908,16 @@ class _AipModelPickerSheetState extends State<AipModelPickerSheet> {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
+            Text(
+              index == 0 ? '①' : '②',
+              style: TextStyle(
+                fontSize: 12,
+                height: 1.2,
+                fontWeight: AppFontWeights.semibold,
+                color: accent,
+              ),
+            ),
+            const SizedBox(width: 3),
             CurrentModelIcon(
               providerKey: model.providerKey,
               modelId: model.modelId,

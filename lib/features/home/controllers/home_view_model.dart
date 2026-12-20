@@ -27,7 +27,6 @@ import '../../../core/providers/settings_provider.dart';
 import '../../../core/services/api/chat_api_service.dart';
 import '../../../core/services/chat/chat_service.dart';
 import '../../../aip/aip_compare.dart';
-import '../../../aip/pages/aip_image_request.dart';
 import '../../../aip/aip_diag.dart';
 import '../../../aip/aip_titles.dart';
 import '../../../core/services/logging/flutter_logger.dart';
@@ -777,7 +776,6 @@ class HomeViewModel extends ChangeNotifier {
       input,
       activeConversation,
       compareOnce: compareOnce,
-      offerImage: compareOnce == null,
     );
     return success
         ? ChatInputSubmissionResult.sent
@@ -802,7 +800,6 @@ class HomeViewModel extends ChangeNotifier {
     ChatInputData input,
     Conversation conversation, {
     AipModelRef? compareOnce,
-    bool offerImage = false,
   }) async {
     if (input.isEmpty) {
       return false;
@@ -821,50 +818,15 @@ class HomeViewModel extends ChangeNotifier {
       sourceAssistant,
       once: compareOnce,
     );
-    AipModelRef? imageOverride;
-    if (offerImage &&
-        input.allowImagesApiRouting &&
-        input.documents.isEmpty &&
-        input.uiContext == null &&
-        isAipImageRequest(input.text) &&
-        currentConversation?.id == conversation.id &&
-        _contextProvider.mounted) {
-      final settings = _contextProvider.read<SettingsProvider>();
-      final current = _messageGenerationService.getModelConfig(
-        settings,
-        sourceAssistant,
-        conversation: conversation,
-      );
-      final target = aipImageTarget(
-        settings,
-        current.providerKey,
-        current.modelId,
-        compareWith,
-      );
-      if (target != null) {
-        final choice = await confirmAipImageRequest(
-          _contextProvider,
-          target,
-          comparing: compareWith != null,
-        );
-        if (choice == null ||
-            !_contextProvider.mounted ||
-            currentConversation?.id != conversation.id) {
-          return false;
-        }
-        if (choice) imageOverride = target;
-      }
-    }
     await _clearSuggestionsFor(conversation.id);
     onHapticFeedback?.call();
     final result = await _chatActions.sendMessage(
       input: input,
       conversation: conversation,
       assistantOverride: sourceAssistant,
-      modelOverride: imageOverride,
-      compareWith: imageOverride == null ? compareWith : null,
+      compareWith: compareWith,
     );
-    if (imageOverride == null && compareWith != null && result.success) {
+    if (compareWith != null && result.success) {
       unawaited(_markCompareUsed(conversation.id));
     }
 

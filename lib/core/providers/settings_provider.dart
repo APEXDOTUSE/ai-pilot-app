@@ -795,6 +795,8 @@ class SettingsProvider extends ChangeNotifier {
     _aipCompareCostNoticeShown =
         prefs.getBool(_aipCompareCostNoticeKey) ?? false;
     _aipCompareHintSeen = prefs.getBool(_aipCompareHintKey) ?? false;
+    // AI Pilot（0.2.9）：思考卡片展开/折叠记忆（默认展开，结束时保持展开不收缩）
+    _aipThinkingExpanded = prefs.getBool(_aipThinkingExpandedKey) ?? true;
     _aipHoldTalkHintSeen = prefs.getBool(_aipHoldTalkHintKey) ?? false;
     _aipPendingCamera = prefs.getString(_aipPendingCameraKey);
 
@@ -4189,6 +4191,19 @@ class SettingsProvider extends ChangeNotifier {
   AipCompareLayout _aipCompareLayout = AipCompareLayout.tabs;
   bool _aipCompareCostNoticeShown = false;
   bool _aipCompareHintSeen = false;
+
+  // AI Pilot（0.2.9）：思考卡片默认展开还是折叠（用户点过卡片就记住；新回复沿用这个选择）。
+  // 默认展开：思考结束时卡片不收缩，避免“结束时卡片突然变短/消失”。
+  static const String _aipThinkingExpandedKey = 'aip_thinking_expanded_v1';
+  bool _aipThinkingExpanded = true;
+  bool get aipThinkingExpanded => _aipThinkingExpanded;
+
+  Future<void> setAipThinkingExpanded(bool value) async {
+    if (_aipThinkingExpanded == value) return;
+    _aipThinkingExpanded = value;
+    notifyListeners();
+    await _preferences.setBool(_aipThinkingExpandedKey, value);
+  }
 
   /// 对比回答怎么排（竖屏）：标签切换（默认）或上下卡片。
   AipCompareLayout get aipCompareLayout => _aipCompareLayout;

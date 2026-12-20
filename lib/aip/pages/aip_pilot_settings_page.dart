@@ -1,21 +1,29 @@
 // “Pilot 配置”二级页（0.2.8）：把属于本平台的配置集中在一起——
 // 账号卡片、分组（API 密钥登录时隐藏）、Claude Code 模拟开关、语音输入（蓝牙耳机麦克风开关）。
 // 各组件逻辑不变，只是从设置页一级列表挪到这里；一级列表只留入口。
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 
 import '../../core/services/haptics.dart';
+import '../../core/services/mobile_background.dart';
 import '../../icons/lucide_adapter.dart';
 import '../../l10n/app_localizations.dart';
 import '../../theme/app_font_weights.dart';
 import '../aip_config.dart';
 import '../aip_session.dart';
 import 'aip_account_card.dart';
+import 'aip_background_section.dart';
 import 'aip_claude_identity_section.dart';
+import 'aip_compare_layout_section.dart';
 import 'aip_group_section.dart';
+import 'aip_pool_card.dart';
 import 'aip_voice_section.dart';
 
 class AipPilotSettingsPage extends StatelessWidget {
-  const AipPilotSettingsPage({super.key});
+  const AipPilotSettingsPage({super.key, this.backgroundCoordinator});
+
+  /// 测试用：注入假的后台协调器，避免碰原生通道。
+  final MobileBackgroundCoordinator? backgroundCoordinator;
 
   @override
   Widget build(BuildContext context) {
@@ -53,6 +61,11 @@ class AipPilotSettingsPage extends StatelessWidget {
           header('账号', first: true),
           const AipAccountCard(),
 
+          // AI Pilot（0.2.9）：号池额度（只读；接口公开，不依赖登录方式，API-key 登录也照常显示）。
+          // 卡片自带标题“号池额度”；没拉到数据时整张卡片收起来。
+          const SizedBox(height: 12),
+          const AipPoolCard(),
+
           // AI Pilot：自己切换分组（Claude、GPT 各自选）；用 API 密钥登录时没有
           ListenableBuilder(
             listenable: AipSession.instance,
@@ -78,6 +91,19 @@ class AipPilotSettingsPage extends StatelessWidget {
             const SizedBox(height: 12),
             header('语音输入'),
             const AipVoiceSection(),
+          ],
+
+          // AI Pilot（0.2.9）：同时问两个模型时回答怎么排（从“偏好设置”挪来）
+          const SizedBox(height: 12),
+          header('对比回答'),
+          const AipCompareLayoutSection(),
+
+          // AI Pilot（0.2.9）：后台继续回复、回复完成提醒、任务状态隐私（从“偏好设置”挪来）
+          if (defaultTargetPlatform == TargetPlatform.android ||
+              defaultTargetPlatform == TargetPlatform.iOS) ...[
+            const SizedBox(height: 12),
+            header('后台运行'),
+            AipBackgroundSection(coordinator: backgroundCoordinator),
           ],
 
           const SizedBox(height: 24),

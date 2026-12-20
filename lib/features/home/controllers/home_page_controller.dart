@@ -3503,6 +3503,12 @@ class HomePageController extends ChangeNotifier {
     final r = reasoning[messageId];
     if (r != null) {
       r.expanded = !r.expanded;
+      // AI Pilot（0.2.9）：记住用户的选择（展开/折叠），新回复沿用
+      try {
+        unawaited(
+          _context.read<SettingsProvider>().setAipThinkingExpanded(r.expanded),
+        );
+      } catch (_) {}
       // Check if reasoning is still loading (finishedAt == null means streaming)
       // This is O(1) - no list traversal needed
       final isStillStreaming = r.finishedAt == null && r.text.isNotEmpty;
@@ -3529,6 +3535,12 @@ class HomePageController extends ChangeNotifier {
     if (segments != null && segmentIndex < segments.length) {
       final seg = segments[segmentIndex];
       seg.expanded = !seg.expanded;
+      // AI Pilot（0.2.9）：记住用户的选择（展开/折叠），新回复沿用
+      try {
+        unawaited(
+          _context.read<SettingsProvider>().setAipThinkingExpanded(seg.expanded),
+        );
+      } catch (_) {}
       // Check if this segment is still loading (finishedAt == null means streaming)
       // This is O(1) - no list traversal needed
       final isStillStreaming = seg.finishedAt == null && seg.text.isNotEmpty;

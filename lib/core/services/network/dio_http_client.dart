@@ -311,6 +311,11 @@ class DioHttpClient extends http.BaseClient {
           source = source.timeout(
             timeout,
             onTimeout: (sink) {
+              // AI Pilot（0.2.9）：连续没收到任何字节的超时以前只在界面提示，没上报（排查“没响应”时平台查不到）；
+              // 这里记一笔 TIMEOUT（用户主动取消的不算）。
+              if (!_cancelToken.isCancelled) {
+                AipErrorSink.report('TIMEOUT', AipErrorSink.whereOf(uri.path));
+              }
               sink.addError(
                 DioException.receiveTimeout(
                   timeout: timeout,

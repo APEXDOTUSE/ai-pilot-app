@@ -1,6 +1,7 @@
 // AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-20. See MODIFICATIONS.md.
 import 'package:Kelivo/aip/aip_compare.dart';
 import 'package:Kelivo/aip/aip_config.dart';
+import 'package:Kelivo/aip/aip_thinking.dart';
 import '../services/conversation_find_service.dart';
 import 'conversation_find_highlights.dart';
 import 'package:Kelivo/desktop/desktop_overlay_backdrop.dart';
@@ -5361,10 +5362,8 @@ class _ChainOfThoughtCardState extends State<_ChainOfThoughtCard>
       pendingApprovalIds,
     );
     final l10n = AppLocalizations.of(context)!;
-    final enableAdaptiveWidth =
-        filteredSteps.isNotEmpty &&
-        filteredSteps.every((step) => step.isReasoning) &&
-        !filteredSteps.any((step) => step.isReasoning && step.loading);
+    // AI Pilot（0.2.9）：思考卡片始终占满宽度。以前“全是思考步骤且已结束”时会改成按内容自适应宽度，
+    // 思考结束那一瞬间卡片宽度突然变窄，看起来像闪了一下/突然变短。
     final canCollapse = collapseThinkingSteps && filteredSteps.length > 2;
     final target = ConversationFindHighlights.of(context)?.current;
     final findStep = target?.part == FindPart.reasoning
@@ -5381,13 +5380,6 @@ class _ChainOfThoughtCardState extends State<_ChainOfThoughtCard>
     final visibleSteps = hiddenCount > 0
         ? filteredSteps.sublist(hiddenCount)
         : filteredSteps;
-    final fillWidth =
-        !enableAdaptiveWidth ||
-        visibleSteps.any(
-          (step) =>
-              step.isReasoning &&
-              ((step.reasoning?.expanded ?? false) || step.loading),
-        );
 
     final card = buildSharedChatSurface(
       context,
@@ -5410,7 +5402,7 @@ class _ChainOfThoughtCardState extends State<_ChainOfThoughtCard>
               for (final step in filteredSteps) step.reasoning?.onToggle,
             ],
             child: Column(
-              mainAxisSize: fillWidth ? MainAxisSize.max : MainAxisSize.min,
+              mainAxisSize: MainAxisSize.max,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 if (canCollapse)
@@ -5609,7 +5601,6 @@ class _ChainOfThoughtCardState extends State<_ChainOfThoughtCard>
 
     return Align(
       alignment: Alignment.centerLeft,
-      widthFactor: fillWidth ? null : 1,
       child: ChatSurfaceTheme(palette: fg, child: card),
     );
   }
@@ -5973,7 +5964,7 @@ class _ChainOfThoughtReasoningStepState
         widget.step.finishedAt ??
         (widget.step.loading ? DateTime.now() : start);
     final ms = end.difference(start).inMilliseconds;
-    return '(${(ms / 1000).toStringAsFixed(1)}s)';
+    return aipThinkingElapsedLabel(ms, loading: widget.step.loading);
   }
 
   void _syncElapsedTimer() {
@@ -8679,7 +8670,7 @@ class _ReasoningSectionState extends State<_ReasoningSection> {
     if (start == null) return '';
     final end = widget.finishedAt ?? (widget.loading ? DateTime.now() : start);
     final ms = end.difference(start).inMilliseconds;
-    return '(${(ms / 1000).toStringAsFixed(1)}s)';
+    return aipThinkingElapsedLabel(ms, loading: widget.loading);
   }
 
   void _syncElapsedTimer() {

@@ -20,6 +20,7 @@ import 'package:Kelivo/features/home/widgets/chat_input_bar.dart';
 import 'package:Kelivo/l10n/app_localizations.dart';
 import 'package:Kelivo/shared/widgets/snackbar.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:provider/provider.dart';
@@ -530,7 +531,11 @@ void main() {
     final panel = find.byKey(const ValueKey('aip-hold-panel'));
     final panelLabel = find.byKey(const ValueKey('aip-hold-label'));
 
+    final cancelTarget = find.byKey(const ValueKey('aip-hold-cancel'));
+    final toTextTarget = find.byKey(const ValueKey('aip-hold-totext'));
+
     /// 按住空输入框，等长按识别出来、连上语音服务。返回手指和语音服务那一头。
+    /// 0.2.9：“太短”阈值 1 秒（从手指按下算），这里按住够 1 秒再交给用例。
     Future<(TestGesture, _Peer)> holdInput(WidgetTester tester) async {
       expect(holdLayer, findsOneWidget);
       final finger = await tester.startGesture(tester.getCenter(holdLayer));
@@ -538,26 +543,42 @@ void main() {
       await settle(tester);
       expect(asr.isListening, isTrue);
       expect(panel, findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 720));
       return (finger, peers.last);
     }
 
-    /// 往“转文字”那边（上滑的同时朝屏幕中间横移）要挪的量。
-    Offset toTextShift(WidgetTester tester) {
-      final x = tester.getCenter(holdLayer).dx;
-      final width =
-          tester.view.physicalSize.width / tester.view.devicePixelRatio;
-      return Offset(x < width / 2 ? 110 : -110, -130);
+    /// 按住够 1 秒（不是“太短”）再松手。
+    Future<void> holdLongEnough(WidgetTester tester, TestGesture finger) async {
+      await tester.pump(const Duration(milliseconds: 900));
+      await settle(tester, 1);
+      await finger.up();
+    }
+
+    /// 手指挪到固定的目标（取消 / 转文字）正中：命中区就是画出来的那个框。
+    Future<void> moveToTarget(
+      WidgetTester tester,
+      TestGesture finger,
+      Finder target,
+    ) async {
+      await finger.moveTo(tester.getCenter(target));
+      await tester.pump();
     }
 
     String panelText(WidgetTester tester) =>
         tester.widget<Text>(find.byKey(const ValueKey('aip-hold-text'))).data!;
 
+    /// 松手过渡时面板上的状态字（“正在发送…” / “已发送” / …）。
+    String panelStatus(WidgetTester tester) => tester
+        .widget<Text>(find.byKey(const ValueKey('aip-hold-status')))
+        .data!;
+
     testWidgets('按住空输入框：大面板边说边出字，松手等最后一句定稿后发出去；第一次有引导', (tester) async {
       await open(tester);
-      // 第一次：输入框里是引导语
-      expect(find.text('按住输入框说话，松手发送，上滑取消'), findsOneWidget);
+      // 第一次：输入框里是引导语（0.2.9：文案贴近微信“按住 说话 / 松开 发送 / 上滑 取消”）
+      expect(find.text('按住 说话，松开 发送，上滑 取消'), findsOneWidget);
       final (finger, peer) = await holdInput(tester);
       expect(find.text('松开 发送'), findsOneWidget);
+      expect(find.text('松开 发送 · 上滑 取消'), findsOneWidget);
       expect(settings.aipHoldTalkHintSeen, isTrue);
       capture.speak(5);
       peer.partial(0, '今天天气');
@@ -566,9 +587,11 @@ void main() {
       peer.partial(0, '今天天气不错');
       await settle(tester, 2);
       expect(panelText(tester), '今天天气不错');
-      await finger.up();
+      await holdLongEnough(tester, finger);
       await settle(tester, 4);
-      expect(panel, findsNothing);
+      // 0.2.9：松手后面板不马上消失——先显示“正在发送…”，用户看得清状态
+      expect(panel, findsOneWidget);
+      expect(panelStatus(tester), '正在发送…');
       expect(peer.got('stop'), isTrue);
       expect(sent, isEmpty, reason: '最后一句还没定稿，先等');
       peer.finalText(0, '今天天气不错。');
@@ -576,9 +599,17 @@ void main() {
       await settle(tester);
       expect(sent, hasLength(1));
       expect(sent.single.text, '今天天气不错。');
+      // 发出去后变成“已发送”，停一下再淡出
+      expect(panel, findsOneWidget);
+      expect(panelStatus(tester), '已发送');
+      expect(panelText(tester), '今天天气不错。');
+      await tester.pump(const Duration(milliseconds: 700));
+      await tester.pump(const Duration(milliseconds: 250));
+      await tester.pump();
+      expect(panel, findsNothing);
       expect(asr.isActive, isFalse);
       // 用过一次之后换回平常的提示
-      expect(find.text('按住输入框说话，松手发送，上滑取消'), findsNothing);
+      expect(find.text('按住 说话，松开 发送，上滑 取消'), findsNothing);
       await finishUp(tester);
     });
 
@@ -587,13 +618,12 @@ void main() {
       final (finger, peer) = await holdInput(tester);
       peer.partial(0, '不要了');
       await settle(tester, 2);
-      await finger.moveBy(const Offset(0, -130));
-      await tester.pump();
-      expect(find.text('松开 取消'), findsOneWidget);
-      expect(find.text('松开取消'), findsOneWidget);
-      await finger.up();
+      await moveToTarget(tester, finger, cancelTarget);
+      expect(find.text('松开 取消'), findsNWidgets(2), reason: '面板上 + 底部条上');
+      expect(find.text('上滑 取消'), findsOneWidget);
+      await holdLongEnough(tester, finger);
       await settle(tester);
-      expect(panel, findsNothing);
+      expect(panel, findsNothing, reason: '取消：面板马上收掉，不留过渡');
       expect(peer.got('cancel'), isTrue);
       expect(sent, isEmpty);
       expect(text.text, '');
@@ -606,15 +636,19 @@ void main() {
       final (finger, peer) = await holdInput(tester);
       peer.partial(0, '先记下来');
       await settle(tester, 2);
-      await finger.moveBy(toTextShift(tester));
-      await tester.pump();
+      await moveToTarget(tester, finger, toTextTarget);
       expect(find.text('松开 转文字（不发送）'), findsOneWidget);
-      await finger.up();
+      expect(find.text('松开 转文字'), findsOneWidget);
+      await holdLongEnough(tester, finger);
       await settle(tester, 4);
+      expect(panel, findsOneWidget);
+      expect(panelStatus(tester), '正在转文字…');
       expect(peer.got('stop'), isTrue);
       peer.finalText(0, '先记下来。');
       peer.done('stop');
       await settle(tester);
+      expect(panel, findsOneWidget);
+      expect(panelStatus(tester), '已转成文字');
       expect(sent, isEmpty);
       expect(text.text, '先记下来。');
       expect(asr.isActive, isFalse);
@@ -628,11 +662,11 @@ void main() {
       await finishUp(tester);
     });
 
-    testWidgets('按住说话：不到 0.6 秒就松手 → “说话时间太短”，不发', (tester) async {
+    testWidgets('按住说话：不到 1 秒就松手 → “说话时间太短”，不发', (tester) async {
       await open(tester);
       final finger = await tester.startGesture(tester.getCenter(holdLayer));
       await tester.pump(const Duration(milliseconds: 320));
-      await settle(tester, 2); // 合计约 0.48 秒
+      await settle(tester, 2); // 合计约 0.48 秒（不到 1 秒）
       expect(panel, findsOneWidget);
       await finger.up();
       await settle(tester, 4);
@@ -643,11 +677,11 @@ void main() {
       await finishUp(tester);
     });
 
-    testWidgets('按住说话：“太短”从手指按下算——按下约 0.8 秒（开始录音后才 0.5 秒）松手照常发送', (
+    testWidgets('按住说话：“太短”从手指按下算——按下约 1.5 秒（开始录音后才 1.2 秒）松手照常发送', (
       tester,
     ) async {
       await open(tester);
-      final (finger, peer) = await holdInput(tester); // 按下后约 0.8 秒
+      final (finger, peer) = await holdInput(tester); // 按下后约 1.5 秒
       await finger.up();
       await settle(tester, 4);
       expect(find.text('说话时间太短'), findsNothing);
@@ -665,7 +699,7 @@ void main() {
       final (finger, peer) = await holdInput(tester);
       peer.partial(0, '网络有点慢');
       await settle(tester, 2);
-      await finger.up();
+      await holdLongEnough(tester, finger);
       await settle(tester, 4);
       expect(peer.got('stop'), isTrue);
       expect(sent, isEmpty);
@@ -683,7 +717,7 @@ void main() {
       await open(tester);
       final (finger, peer) = await holdInput(tester);
       await tester.pump(const Duration(milliseconds: 400));
-      await finger.up();
+      await holdLongEnough(tester, finger);
       await settle(tester, 4);
       peer.done('stop');
       await settle(tester);
@@ -748,7 +782,7 @@ void main() {
       capture.speak(2);
       peer.partial(0, '一二三四五六');
       await settle(tester, 2);
-      await finger.up();
+      await holdLongEnough(tester, finger);
       await settle(tester, 4);
       expect(peer.got('stop'), isTrue);
       expectChunks(peer, 6);
@@ -767,8 +801,8 @@ void main() {
       await tester.pump(const Duration(milliseconds: 20));
       capture.speak(3);
       await tester.pump(const Duration(milliseconds: 320));
-      await settle(tester, 4); // 按下约 0.66 秒，够长
-      await finger.up();
+      await settle(tester, 4); // 之后再用 holdLongEnough 按住够 1 秒
+      await holdLongEnough(tester, finger);
       await settle(tester, 4);
       expect(asr.isActive, isTrue, reason: '不因为还没连上就丢掉');
       // 松手 + 尾音后麦克风就停了：之后说的话不再录进去
@@ -795,9 +829,8 @@ void main() {
       capture.speak(2);
       await tester.pump(const Duration(milliseconds: 320));
       await settle(tester);
-      await finger.moveBy(const Offset(0, -130));
-      await tester.pump();
-      await finger.up();
+      await moveToTarget(tester, finger, cancelTarget);
+      await holdLongEnough(tester, finger);
       await settle(tester);
       expect(capture.cancelled, isTrue);
       expect(peers.last.got('cancel'), isTrue);
@@ -811,7 +844,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 320));
       await settle(tester, 2);
       await finger.up();
-      await settle(tester, 2);
+      await settle(tester, 4);
       expect(find.text('说话时间太短'), findsOneWidget);
       expect(capture.cancelled, isTrue);
       expect(peers.last.got('stop'), isFalse);
@@ -828,9 +861,8 @@ void main() {
       await settle(tester);
       final peer = peers.last;
       capture.speak(1);
-      await finger.moveBy(toTextShift(tester));
-      await tester.pump();
-      await finger.up();
+      await moveToTarget(tester, finger, toTextTarget);
+      await holdLongEnough(tester, finger);
       await settle(tester, 4);
       expect(peer.got('stop'), isTrue);
       expectChunks(peer, 3);
@@ -858,7 +890,7 @@ void main() {
       expect(panel, findsOneWidget);
       expect(find.text('松开 发送'), findsOneWidget);
       expect(find.text('请说话…'), findsOneWidget);
-      expect(find.text('松开发送 · 上滑取消'), findsOneWidget);
+      expect(find.text('松开 发送 · 上滑 取消'), findsOneWidget);
       expect(noConnectWords, findsNothing);
       for (var i = 0; i < 3; i++) {
         capture.speak(1);
@@ -873,7 +905,7 @@ void main() {
       peer.partial(0, '连上以后出字');
       await settle(tester, 2);
       expect(panelText(tester), '连上以后出字');
-      await finger.up();
+      await holdLongEnough(tester, finger);
       await settle(tester, 4);
       expectChunks(peer, 5);
       peer.finalText(0, '连上以后出字。');
@@ -912,7 +944,7 @@ void main() {
         capture.speak(1);
         await tester.pump();
         expect(noConnectWords, findsNothing);
-        await finger.up();
+        await holdLongEnough(tester, finger);
         await settle(tester, 4);
         expect(noConnectWords, findsNothing);
         expect(find.text('网络不好，未发送'), findsNothing, reason: '还在等');
@@ -967,7 +999,7 @@ void main() {
       capture.speak(2);
       await settle(tester, 2);
       expect(panel, findsOneWidget);
-      await finger.up();
+      await holdLongEnough(tester, finger);
       await settle(tester, 4);
       expect(panel, findsNothing);
       expect(find.text('网络不好，未发送'), findsOneWidget);
@@ -999,9 +1031,8 @@ void main() {
       await tester.pump(const Duration(milliseconds: 320));
       await settle(tester, 3);
       expect(panel, findsOneWidget);
-      await finger.moveBy(const Offset(0, -130));
-      await tester.pump();
-      await finger.up();
+      await moveToTarget(tester, finger, cancelTarget);
+      await holdLongEnough(tester, finger);
       await settle(tester, 3);
       expect(capture.cancelled, isTrue);
       expect(find.text('网络不好，未发送'), findsNothing);
@@ -1044,7 +1075,7 @@ void main() {
       await settle(tester, 3);
       capture.speak(2);
       await settle(tester, 2);
-      await finger.up();
+      await holdLongEnough(tester, finger);
       await settle(tester, 4);
       expect(find.text('重试'), findsOneWidget);
       await settle(tester, 4); // 提示条滑出来再点
@@ -1093,7 +1124,7 @@ void main() {
       await settle(tester, 3);
       capture.speak(2);
       await settle(tester, 2);
-      await finger.up();
+      await holdLongEnough(tester, finger);
       await settle(tester, 4);
       expect(find.text('重试'), findsOneWidget);
       await settle(tester, 4);
@@ -1135,7 +1166,7 @@ void main() {
       capture.speak(2);
       await tester.pump(const Duration(milliseconds: 320));
       await settle(tester, 4);
-      await finger.up();
+      await holdLongEnough(tester, finger);
       await settle(tester, 4);
       for (var i = 0; i < 7; i++) {
         await settle(tester, 8);
@@ -1185,7 +1216,7 @@ void main() {
       capture.speak(2);
       await tester.pump(const Duration(milliseconds: 320));
       await settle(tester, 4);
-      await finger.up();
+      await holdLongEnough(tester, finger);
       await settle(tester, 4);
       for (var i = 0; i < 7; i++) {
         await settle(tester, 8);
@@ -1213,7 +1244,7 @@ void main() {
       await settle(tester, 4);
       expect(asr.isListening, isTrue);
       expect(panel, findsOneWidget);
-      await second.up();
+      await holdLongEnough(tester, second);
       await settle(tester, 4);
       expect(peer.got('stop'), isTrue);
       peer.finalText(0, '下一句。');
@@ -1252,7 +1283,7 @@ void main() {
       final (finger, peer) = await holdInput(tester);
       capture.speak(2);
       await settle(tester, 2);
-      await finger.up();
+      await holdLongEnough(tester, finger);
       await settle(tester, 4);
       peer.done('stop');
       await settle(tester);
@@ -1287,7 +1318,7 @@ void main() {
       capture.speak(1);
       peer.partial(0, '第一次');
       await settle(tester, 2);
-      await finger.up();
+      await holdLongEnough(tester, finger);
       await settle(tester, 4);
       expectChunks(peer, 3);
       peer.finalText(0, '第一次。');
@@ -1344,12 +1375,12 @@ void main() {
         peer.partial(0, '麦克风');
         await settle(tester, 2);
         if (cancelIt) {
-          await finger.moveBy(const Offset(0, -130));
-          await tester.pump();
+          await moveToTarget(tester, finger, cancelTarget);
           expect(panelLabel, findsOneWidget);
-          expect(find.text('松开 取消'), findsOneWidget);
+          expect(tester.widget<Text>(panelLabel).data, '松开 取消');
+          expect(find.text('松开 取消'), findsNWidgets(2));
         }
-        await finger.up();
+        await holdLongEnough(tester, finger);
         await settle(tester, 4); // 松手后多录 250 毫秒（尾音）
         if (!cancelIt) {
           peer.finalText(0, '麦克风。');
@@ -1651,6 +1682,398 @@ void main() {
       expect(text.text, '说到一半切走了');
       expect(sent, isEmpty);
       await finishUp(tester);
+    });
+
+    // ---------------------------------------------------------------- 0.2.9 独立评审验收
+
+    /// 10ms 一步推进假时钟（每步先让出真事件循环，和 [settle] 一样），直到 [cond] 成立或超时。
+    Future<int> stepUntil(
+      WidgetTester tester,
+      bool Function() cond, {
+      int maxMs = 3000,
+      int stepMs = 10,
+    }) async {
+      var ms = 0;
+      while (ms < maxMs && !cond()) {
+        await tester.runAsync(() async {});
+        await tester.pump(Duration(milliseconds: stepMs));
+        ms += stepMs;
+      }
+      return ms;
+    }
+
+    testWidgets('评审验收 1+7：5 个按下点 + 麦克风，取消 / 转文字 / 面板 / 提示的位置逐像素一致；连续 3 次一样', (
+      tester,
+    ) async {
+      await open(tester);
+      final layer = tester.getRect(holdLayer);
+      final points = <Offset>[
+        Offset(layer.left + 10, layer.center.dy),
+        layer.center,
+        Offset(layer.right - 10, layer.center.dy),
+        Offset(layer.left + 10, layer.top + 6),
+        Offset(layer.right - 10, layer.bottom - 6),
+      ];
+      List<Rect> snap() => [
+        tester.getRect(cancelTarget),
+        tester.getRect(toTextTarget),
+        tester.getRect(panel),
+        tester.getRect(panelLabel),
+      ];
+      List<Rect>? first;
+      Future<void> record(List<Rect> rects, String where) async {
+        if (first == null) {
+          first = rects;
+          return;
+        }
+        for (var i = 0; i < rects.length; i++) {
+          expect(rects[i], first![i], reason: '$where 第 $i 个位置和第一次不一样');
+        }
+      }
+
+      for (var i = 0; i < points.length; i++) {
+        final finger = await tester.startGesture(points[i]);
+        await tester.pump(const Duration(milliseconds: 320));
+        await settle(tester);
+        expect(panel, findsOneWidget, reason: '按下点 $i 没进按住说话');
+        await record(snap(), '按下点 $i');
+        await moveToTarget(tester, finger, cancelTarget);
+        await holdLongEnough(tester, finger);
+        await settle(tester);
+        await finishUp(tester);
+      }
+      // 麦克风按住
+      final micFinger = await tester.startGesture(tester.getCenter(mic));
+      await tester.pump(const Duration(milliseconds: 650));
+      await settle(tester);
+      expect(panel, findsOneWidget);
+      await record(snap(), '麦克风');
+      await moveToTarget(tester, micFinger, cancelTarget);
+      await holdLongEnough(tester, micFinger);
+      await settle(tester);
+      await finishUp(tester);
+      // 连续 3 次按住-取消，位置完全一致
+      for (var i = 0; i < 3; i++) {
+        final finger = await tester.startGesture(layer.center);
+        await tester.pump(const Duration(milliseconds: 320));
+        await settle(tester);
+        await record(snap(), '第 ${i + 1} 次重复');
+        await moveToTarget(tester, finger, cancelTarget);
+        await holdLongEnough(tester, finger);
+        await settle(tester);
+        await finishUp(tester);
+      }
+      // 固定位置本身：两个目标在屏幕正中附近、左右并排，和手指按下的位置无关
+      final fixed = first!;
+      final cancelRect = fixed[0];
+      final toTextRect = fixed[1];
+      expect(cancelRect.top, closeTo(toTextRect.top, 0.01));
+      expect(cancelRect.center.dx, closeTo(360 / 2, 0.01));
+      expect(toTextRect.center.dx, greaterThan(cancelRect.center.dx));
+    });
+
+    testWidgets('评审验收 2：命中区就是画出来的目标框（框内 = 选中，框外 16px = 不选中），和按下点无关', (
+      tester,
+    ) async {
+      await open(tester);
+      final layer = tester.getRect(holdLayer);
+      // 故意按在左上角，不是正中
+      final finger = await tester.startGesture(
+        Offset(layer.left + 12, layer.top + 10),
+      );
+      await tester.pump(const Duration(milliseconds: 320));
+      await settle(tester);
+      String label() => tester.widget<Text>(panelLabel).data!;
+      final cr = tester.getRect(cancelTarget);
+      final tr = tester.getRect(toTextTarget);
+      Future<void> at(Offset p) async {
+        await finger.moveTo(p);
+        await tester.pump();
+      }
+
+      await at(cr.center);
+      expect(label(), '松开 取消');
+      // 取消框下边再往外 16px：不算取消
+      await at(cr.center + Offset(0, cr.height / 2 + 16));
+      expect(label(), '松开 发送');
+      // 取消框和转文字框之间：不算任何一边
+      await at(Offset((cr.right + tr.left) / 2, cr.center.dy));
+      expect(label(), '松开 发送');
+      await at(tr.center);
+      expect(label(), '松开 转文字（不发送）');
+      // 转文字框上边再往外 16px / 左边再往外 16px：不算转文字
+      await at(tr.center + Offset(0, -(tr.height / 2 + 16)));
+      expect(label(), '松开 发送');
+      await at(tr.center + Offset(-(tr.width / 2 + 16), 0));
+      expect(label(), '松开 发送');
+      // 回到取消框里松手：取消
+      await at(cr.center);
+      expect(label(), '松开 取消');
+      await holdLongEnough(tester, finger);
+      await settle(tester);
+      expect(sent, isEmpty);
+      expect(capture.cancelled, isTrue);
+      await finishUp(tester);
+    });
+
+    testWidgets('评审验收 3：松手第 1 帧“正在发送…”，识别即时完成时气泡 ≤400ms；“已发送”可见 500–700ms，淡出 150–200ms，面板总残留 ≤1.4s', (
+      tester,
+    ) async {
+      await open(tester);
+      final (finger, peer) = await holdInput(tester);
+      peer.partial(0, '好');
+      await settle(tester, 2);
+      await holdLongEnough(tester, finger);
+      // 松手后的第一帧
+      await tester.pump();
+      expect(panelStatus(tester), '正在发送…');
+      final status = find.byKey(const ValueKey('aip-hold-status'));
+      var elapsed = 0;
+      var replied = false;
+      var sentAt = -1;
+      var doneAt = -1;
+      var goneAt = -1;
+      while (elapsed < 2000) {
+        await tester.runAsync(() async {});
+        await tester.pump(const Duration(milliseconds: 10));
+        elapsed += 10;
+        if (!replied && peer.got('stop')) {
+          replied = true;
+          // 识别即时完成
+          peer.finalText(0, '好。');
+          peer.done('stop');
+        }
+        if (sent.isNotEmpty && sentAt < 0) sentAt = elapsed;
+        if (sentAt >= 0 &&
+            doneAt < 0 &&
+            status.evaluate().isNotEmpty &&
+            tester.widget<Text>(status).data == '已发送') {
+          doneAt = elapsed;
+        }
+        if (doneAt >= 0 && panel.evaluate().isEmpty) {
+          goneAt = elapsed;
+          break;
+        }
+      }
+      expect(sentAt, inInclusiveRange(1, 400), reason: '松手到发出（气泡）要 ≤400ms');
+      expect(doneAt, greaterThanOrEqualTo(sentAt));
+      expect(doneAt - sentAt, lessThanOrEqualTo(60), reason: '发出去后马上显示“已发送”');
+      // “已发送”停 650ms，再淡出 180ms
+      expect(goneAt - doneAt, inInclusiveRange(780, 900));
+      expect(goneAt, lessThanOrEqualTo(1400), reason: '面板总残留 ≤1.4s');
+      expect(sent.map((s) => s.text), ['好。']);
+      await finishUp(tester);
+    });
+
+    testWidgets('评审验收 4：取消：松手后 ≤100ms 面板消失、无 Toast、无消息、只有一次取消触感', (
+      tester,
+    ) async {
+      final haptics = <String>[];
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          if (call.method == 'HapticFeedback.vibrate') {
+            haptics.add('${call.arguments}');
+          }
+          return null;
+        },
+      );
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          null,
+        ),
+      );
+      await open(tester);
+      final (finger, peer) = await holdInput(tester);
+      await moveToTarget(tester, finger, cancelTarget);
+      await tester.pump();
+      haptics.clear();
+      await finger.up();
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(panel, findsNothing, reason: '取消松手后 ≤100ms 面板消失');
+      await settle(tester);
+      await tester.pump(const Duration(milliseconds: 1500));
+      expect(find.byKey(const ValueKey('aip-hold-toast')), findsNothing);
+      expect(sent, isEmpty);
+      expect(peer.got('stop'), isFalse);
+      expect(
+        haptics.where((h) => h.contains('selectionClick')).length,
+        1,
+        reason: '取消触感一次',
+      );
+      await finishUp(tester);
+    });
+
+    testWidgets('评审验收 5：0.9s 松手 → 居中 Toast 可见 1.0–1.4s 且不发；1.1s 松手 → 发送；轻点 <300ms → 不录音', (
+      tester,
+    ) async {
+      await open(tester);
+      final toast = find.byKey(const ValueKey('aip-hold-toast'));
+      final size = tester.view.physicalSize / tester.view.devicePixelRatio;
+      // 0.9 秒松手
+      var finger = await tester.startGesture(tester.getCenter(holdLayer));
+      await tester.pump(const Duration(milliseconds: 320));
+      await settle(tester, 2); // 约 0.48 秒
+      await tester.pump(const Duration(milliseconds: 420)); // 约 0.90 秒
+      await finger.up();
+      var elapsed = 0;
+      var toastAt = -1;
+      var toastGoneAt = -1;
+      var panelGoneAt = -1;
+      while (elapsed < 2500) {
+        await tester.runAsync(() async {});
+        await tester.pump(const Duration(milliseconds: 10));
+        elapsed += 10;
+        if (panelGoneAt < 0 && panel.evaluate().isEmpty) panelGoneAt = elapsed;
+        if (toastAt < 0 && toast.evaluate().isNotEmpty) {
+          toastAt = elapsed;
+          expect(panel, findsNothing, reason: '太短时面板先收起再出 Toast（不同时存在）');
+          final c = tester.getCenter(toast);
+          expect((c.dx - size.width / 2).abs(), lessThan(2), reason: '居中（不是底部）');
+          expect((c.dy - size.height / 2).abs(), lessThan(2), reason: '居中（不是底部）');
+        }
+        if (toastAt >= 0 && toastGoneAt < 0 && toast.evaluate().isEmpty) {
+          toastGoneAt = elapsed;
+          break;
+        }
+      }
+      expect(toastAt, inInclusiveRange(1, 120));
+      expect(panelGoneAt, lessThanOrEqualTo(toastAt), reason: '面板先收，再出 Toast');
+      expect(toastGoneAt - toastAt, inInclusiveRange(1000, 1400));
+      expect(sent, isEmpty);
+      expect(capture.cancelled, isTrue, reason: '提前录的也丢掉');
+      await finishUp(tester);
+
+      // 1.1 秒松手：照常发送
+      finger = await tester.startGesture(tester.getCenter(holdLayer));
+      await tester.pump(const Duration(milliseconds: 320));
+      await settle(tester, 2); // 约 0.48 秒
+      await tester.pump(const Duration(milliseconds: 620)); // 约 1.10 秒
+      await finger.up();
+      final peer = peers.last;
+      await stepUntil(tester, () => peer.got('stop'));
+      peer.finalText(0, '好。');
+      peer.done('stop');
+      await stepUntil(tester, () => sent.isNotEmpty);
+      expect(sent.map((s) => s.text), ['好。']);
+      expect(find.text('说话时间太短'), findsNothing);
+      await finishUp(tester);
+
+      // 轻点 <300ms：不录音、不发送（按住层还在就点它，不在就点输入框）
+      await tester.tap(
+        holdLayer.evaluate().isNotEmpty
+            ? holdLayer
+            : find.byType(EditableText).first,
+      );
+      await settle(tester);
+      expect(asr.isActive, isFalse);
+      expect(sent, hasLength(1));
+      await finishUp(tester);
+    });
+
+    testWidgets('评审验收 6：麦克风按住 350ms 松手 → “说话时间太短”，不进点按模式；轻点 → 点按模式（阈值 300ms）', (
+      tester,
+    ) async {
+      await open(tester);
+      // 按住 350ms（过了 300ms 长按阈值、不到 1 秒）
+      var finger = await tester.startGesture(tester.getCenter(mic));
+      await tester.pump(const Duration(milliseconds: 350));
+      await settle(tester, 2);
+      await finger.up();
+      await settle(tester, 4);
+      expect(find.text('说话时间太短'), findsOneWidget);
+      expect(recording, findsNothing, reason: '不进点按模式');
+      expect(asr.isActive, isFalse);
+      expect(sent, isEmpty);
+      await finishUp(tester);
+      // 轻点（<300ms）：点按模式，开始常驻录音
+      finger = await tester.startGesture(tester.getCenter(mic));
+      await tester.pump(const Duration(milliseconds: 200));
+      await finger.up();
+      await settle(tester);
+      expect(recording, findsOneWidget);
+      expect(asr.isListening, isTrue);
+      await tester.tap(cancel);
+      await settle(tester);
+      await finishUp(tester);
+    });
+
+    testWidgets('评审验收 8：320dp 窄屏按住说话，底栏不溢出、不重复波形，只有一句短提示', (tester) async {
+      await open(tester);
+      tester.view.physicalSize = const Size(960, 2340); // 320dp 宽
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      final (finger, peer) = await holdInput(tester);
+      expect(tester.takeException(), isNull);
+      final row = find.byKey(const ValueKey('aip-voice-hold'));
+      expect(row, findsOneWidget);
+      final hint = find.descendant(of: row, matching: find.byType(Text));
+      expect(hint, findsOneWidget);
+      final t = tester.widget<Text>(hint);
+      expect(t.data, '松开 发送 · 上滑 取消');
+      expect(t.maxLines, 1);
+      expect(t.overflow, TextOverflow.ellipsis);
+      expect(find.text('松开 发送'), findsOneWidget, reason: '面板里那句，不是底栏');
+      await moveToTarget(tester, finger, cancelTarget);
+      expect(tester.takeException(), isNull);
+      await holdLongEnough(tester, finger);
+      await settle(tester);
+      expect(peer.got('stop'), isFalse);
+      await finishUp(tester);
+    });
+
+    testWidgets('评审验收 10：录音中显示时长，最后 10 秒倒计时，到上限自动按松手发送（同样的“正在发送… / 已发送”过渡）', (
+      tester,
+    ) async {
+      await open(tester);
+      final (finger, peer) = await holdInput(tester); // 按下后约 1.5 秒
+      final duration = find.byKey(const ValueKey('aip-hold-duration'));
+      final countdown = find.byKey(const ValueKey('aip-hold-countdown'));
+      String durationText() => tester.widget<Text>(duration).data!;
+      expect(durationText(), '00:01');
+      expect(countdown, findsNothing);
+
+      await tester.pump(const Duration(seconds: 48)); // 约 49.5 秒
+      expect(durationText(), '00:49');
+      expect(countdown, findsNothing);
+      await tester.pump(const Duration(seconds: 1)); // 约 50.5 秒
+      expect(durationText(), '00:50');
+      expect(tester.widget<Text>(countdown).data, '还可以说 10 秒');
+
+      // 继续到 59 秒：自动按松手发送（手指还按着也算）
+      var waited = 0;
+      while (waited < 10000 &&
+          find.byKey(const ValueKey('aip-hold-status')).evaluate().isEmpty) {
+        await tester.runAsync(() async {});
+        await tester.pump(const Duration(milliseconds: 100));
+        waited += 100;
+      }
+      expect(panelStatus(tester), '正在发送…', reason: '到上限自动进入发送过渡');
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(duration, findsNothing, reason: '录音内容（时长 / 倒计时）换成了发送过渡');
+      await stepUntil(tester, () => peer.got('stop'));
+      peer.finalText(0, '说到上限了。');
+      peer.done('stop');
+      await stepUntil(
+        tester,
+        () =>
+            find.byKey(const ValueKey('aip-hold-status')).evaluate().isNotEmpty &&
+            tester
+                    .widget<Text>(
+                      find.byKey(const ValueKey('aip-hold-status')),
+                    )
+                    .data ==
+                '已发送',
+      );
+      expect(sent.map((s) => s.text), ['说到上限了。']);
+      // 之后手指抬起：不再发第二次
+      await finger.up();
+      await settle(tester);
+      expect(sent, hasLength(1));
+      await finishUp(tester);
+      expect(panel, findsNothing);
     });
   });
 }

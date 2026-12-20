@@ -1,3 +1,4 @@
+import 'package:Kelivo/aip/aip_claude_identity.dart';
 import 'package:Kelivo/aip/aip_secure_store.dart';
 import 'package:Kelivo/aip/aip_session.dart';
 import 'package:Kelivo/aip/gateway_api.dart';
@@ -6,6 +7,7 @@ import 'package:Kelivo/shared/widgets/snackbar.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'fake_gateway.dart';
 
@@ -21,6 +23,8 @@ void main() {
   );
 
   setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    AipClaudeIdentity.instance.debugReset();
     gw = FakeGateway();
     gw.groups.add({
       'id': 3,
@@ -190,5 +194,73 @@ void main() {
     await pumpSection(tester);
 
     expect(find.byType(ListTile), findsNothing);
+  });
+
+  testWidgets('0.2.9：带 claude_code_only 的分组能选，清单里标注“需开启 Claude Code 模拟”', (tester) async {
+    gw.groups.add({
+      'id': 4,
+      'name': 'Claude-100',
+      'platform': 'anthropic',
+      'status': 'active',
+      'claude_code_only': true,
+    });
+    await tester.runAsync(() => session.login(gw.email, gw.password));
+    await pumpSection(tester);
+
+    await tester.tap(find.text('Claude-1'));
+    await tester.pumpAndSettle();
+    expect(find.text('Claude-100'), findsOneWidget);
+    expect(find.text('需开启 Claude Code 模拟'), findsOneWidget);
+
+    await tester.tap(find.text('Claude-100'));
+    await tester.pumpAndSettle();
+    expect(find.text('Claude-100'), findsOneWidget);
+    expect(session.data!.groupIds[AipApp.claude], 4);
+    expect(
+      AppSnackBarManager().activeToasts.map((e) => e.notification.message),
+      contains('已切换到 Claude-100'),
+    );
+    await tester.pump(const Duration(seconds: 6));
+    await tester.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('0.2.9：当前是带 claude_code_only 的分组、但“Claude Code 模拟”关着时给出提示；选这类分组时也提醒', (tester) async {
+    gw.groups.add({
+      'id': 4,
+      'name': 'Claude-100',
+      'platform': 'anthropic',
+      'status': 'active',
+      'claude_code_only': true,
+    });
+    await tester.runAsync(() => session.login(gw.email, gw.password));
+    await pumpSection(tester);
+    // 默认开着模拟：没有提示
+    expect(find.byKey(const ValueKey('aip-group-needs-sim')), findsNothing);
+
+    // 关掉模拟后切到 Claude-100：成功，但提示要打开模拟
+    await tester.runAsync(() => AipClaudeIdentity.instance.setEnabled(false));
+    await tester.tap(find.text('Claude-1'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Claude-100'));
+    await tester.pumpAndSettle();
+    expect(session.data!.groupIds[AipApp.claude], 4);
+    expect(
+      AppSnackBarManager().activeToasts.map((e) => e.notification.message),
+      contains('已切换到 Claude-100；请打开“Claude Code 模拟”才能用'),
+    );
+    // 分组行下面有常驻提示
+    final hint = find.byKey(const ValueKey('aip-group-needs-sim'));
+    expect(hint, findsOneWidget);
+    expect(
+      find.textContaining('当前分组“Claude-100”需开启 Claude Code 模拟才能用'),
+      findsOneWidget,
+    );
+
+    // 打开模拟：提示消失
+    await tester.runAsync(() => AipClaudeIdentity.instance.setEnabled(true));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('aip-group-needs-sim')), findsNothing);
+    await tester.pump(const Duration(seconds: 6));
+    await tester.pump(const Duration(seconds: 1));
   });
 }

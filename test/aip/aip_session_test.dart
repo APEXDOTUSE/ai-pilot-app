@@ -88,10 +88,9 @@ void main() {
     test('同名密钥在不可用的分组里：移到可用分组', () async {
       gw.groups.add({
         'id': 9,
-        'name': 'Claude Code 专用',
+        'name': '已停用分组',
         'platform': 'anthropic',
-        'status': 'active',
-        'claude_code_only': true,
+        'status': 'inactive',
       });
       final key = gw.addKey('AI Pilot · 手机 · Claude · Pixel 9', 9);
       final s = newSession(model: 'Pixel 9');
@@ -112,11 +111,11 @@ void main() {
       expect(gw.keys, hasLength(1));
     });
 
-    test('“仅限 Claude Code”的分组不用；多个分组时按名称选', () async {
+    test('0.2.9：带 claude_code_only 的 Anthropic 分组也可选；默认优先不带此限制的，多个分组时按名称选', () async {
       gw.groups = [
         {
           'id': 5,
-          'name': 'CC-Only',
+          'name': 'Claude-CC',
           'platform': 'anthropic',
           'status': 'active',
           'claude_code_only': true,
@@ -133,7 +132,38 @@ void main() {
       final s = newSession();
       await s.login(gw.email, gw.password);
 
+      // 名字叫 Claude-CC 但带 claude_code_only 标记：默认不选它，选不带限制、按名称猜中的 Claude-2
       expect(gw.keys.single['group_id'], 7);
+      expect(
+        eligibleGroups(
+          gw.groups.map(GatewayGroup.fromJson).toList(),
+          AipApp.claude,
+        ).map((g) => g.id),
+        [5, 6, 7],
+      );
+    });
+
+    test('0.2.9：只有带 claude_code_only 的 Anthropic 分组时照样选（开着 Claude Code 模拟即可使用）', () async {
+      gw.groups = [
+        {
+          'id': 5,
+          'name': 'Claude-1',
+          'platform': 'anthropic',
+          'status': 'active',
+          'claude_code_only': true,
+        },
+        {
+          'id': 6,
+          'name': 'Claude-100',
+          'platform': 'anthropic',
+          'status': 'active',
+          'claude_code_only': true,
+        },
+      ];
+      final s = newSession();
+      await s.login(gw.email, gw.password);
+
+      expect(gw.keys.single['group_id'], 5);
     });
 
     test('没有任何可用分组：登录不成功，什么都不保存', () async {
@@ -619,7 +649,8 @@ void main() {
       await s.login(gw.email, gw.password);
 
       final v = (await s.loadGroups())!;
-      expect(v[AipApp.claude]!.options.map((g) => g.id), [1, 3]);
+      // 0.2.9：带 claude_code_only 的分组（4）也列出来，界面上会标注“需开启 Claude Code 模拟”
+      expect(v[AipApp.claude]!.options.map((g) => g.id), [1, 3, 4]);
       expect(v[AipApp.claude]!.current!.name, 'Claude-1');
       expect(v[AipApp.gpt]!.options.map((g) => g.id), [2, 6]);
       expect(v[AipApp.gpt]!.current!.name, 'GPT-1');
@@ -726,6 +757,37 @@ void main() {
       expect(s.keyFor(AipApp.claude), key);
       expect(s.data!.keyIds[AipApp.claude], id);
       expect(s.data!.groupIds[AipApp.claude], 1);
+    });
+
+    test('0.2.9：Claude 可以选 claude_code_only 的 Anthropic 分组（移动密钥、保存）；GPT 仍不行', () async {
+      gw.groups.add({
+        'id': 4,
+        'name': 'Claude-100',
+        'platform': 'anthropic',
+        'status': 'active',
+        'claude_code_only': true,
+      });
+      final s = newSession();
+      await s.login(gw.email, gw.password);
+      final key = s.keyFor(AipApp.claude);
+      final keyId = s.data!.keyIds[AipApp.claude]!;
+      final target = (await s.loadGroups())![AipApp.claude]!.options
+          .firstWhere((g) => g.id == 4);
+      expect(target.claudeCodeOnly, isTrue);
+
+      await s.setGroup(AipApp.claude, target);
+
+      expect(s.data!.groupIds[AipApp.claude], 4);
+      expect(s.keyFor(AipApp.claude), key);
+      expect(gw.keys.firstWhere((k) => k['id'] == keyId)['group_id'], 4);
+
+      // GPT 不能选 Claude 的分组（哪怕 claude_code_only 对 Claude 可用）
+      await expectLater(
+        s.setGroup(AipApp.gpt, target),
+        throwsA(
+          isA<ApiError>().having((e) => e.code, 'code', 'BAD_GROUP'),
+        ),
+      );
     });
 
     test('不适用于该应用的分组不能选，不发任何请求', () async {

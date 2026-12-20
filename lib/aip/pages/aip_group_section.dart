@@ -1,12 +1,18 @@
 // 设置页“分组”一块：显示 Claude、GPT 各自当前的分组，可以切换（照电脑版）。
 // 切换时把这台手机的专用密钥移到新分组，密钥本身不变；选完保存，后续请求立即用新分组。
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../shared/widgets/section_card.dart';
 import '../../shared/widgets/snackbar.dart';
+import '../aip_claude_identity.dart';
 import '../aip_session.dart';
 import '../gateway_api.dart';
+
+/// 带 claude_code_only 标记的分组需要开着“Claude Code 模拟”才能用。
+const String aipClaudeCodeOnlyHint = '需开启 Claude Code 模拟';
 
 class AipGroupSection extends StatefulWidget {
   const AipGroupSection({super.key});
@@ -24,7 +30,19 @@ class _AipGroupSectionState extends State<AipGroupSection> {
   @override
   void initState() {
     super.initState();
+    AipClaudeIdentity.instance.addListener(_identityChanged);
+    unawaited(AipClaudeIdentity.instance.load());
     _load();
+  }
+
+  void _identityChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    AipClaudeIdentity.instance.removeListener(_identityChanged);
+    super.dispose();
   }
 
   Future<void> _load() async {
@@ -75,6 +93,15 @@ class _AipGroupSectionState extends State<AipGroupSection> {
               for (final g in view.options)
                 ListTile(
                   title: Text(g.name, style: const TextStyle(fontSize: 15)),
+                  subtitle: g.claudeCodeOnly
+                      ? Text(
+                          aipClaudeCodeOnlyHint,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: cs.onSurface.withValues(alpha: 0.6),
+                          ),
+                        )
+                      : null,
                   trailing: g.id == view.currentId
                       ? Icon(LucideIcons.check, size: 18, color: cs.primary)
                       : null,
@@ -108,9 +135,13 @@ class _AipGroupSectionState extends State<AipGroupSection> {
           };
         });
       }
+      final needsSim =
+          chosen.claudeCodeOnly && !AipClaudeIdentity.instance.enabled;
       showAppSnackBar(
         context,
-        message: '已切换到 ${chosen.name}',
+        message: needsSim
+            ? '已切换到 ${chosen.name}；请打开“Claude Code 模拟”才能用'
+            : '已切换到 ${chosen.name}',
         type: NotificationType.success,
       );
       await _load();
@@ -154,7 +185,12 @@ class _AipGroupSectionState extends State<AipGroupSection> {
           _busy == null &&
           (view.options.length > 1 || view.currentId == null);
       final name = view.current?.name ?? '未选择（当前分组不可用）';
-      return ListTile(
+      // 0.2.9：当前分组带 claude_code_only 标记，而“Claude Code 模拟”关着时，提醒打开。
+      final needsSim =
+          app == AipApp.claude &&
+          (view.current?.claudeCodeOnly ?? false) &&
+          !AipClaudeIdentity.instance.enabled;
+      final tile = ListTile(
         contentPadding: const EdgeInsets.symmetric(horizontal: 14),
         title: Text(app.label, style: const TextStyle(fontSize: 15)),
         trailing: busy
@@ -181,6 +217,25 @@ class _AipGroupSectionState extends State<AipGroupSection> {
                 ],
               ),
         onTap: canSwitch ? () => _pick(app, view) : null,
+      );
+      if (!needsSim) return tile;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          tile,
+          Padding(
+            key: const ValueKey('aip-group-needs-sim'),
+            padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
+            child: Text(
+              '当前分组“$name”$aipClaudeCodeOnlyHint才能用（在“Claude 请求”里打开）',
+              style: TextStyle(
+                fontSize: 12,
+                height: 1.4,
+                color: cs.error.withValues(alpha: 0.85),
+              ),
+            ),
+          ),
+        ],
       );
     }
 

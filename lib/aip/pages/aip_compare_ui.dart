@@ -286,6 +286,13 @@ class _AipCompareGroupState extends State<AipCompareGroup> {
     if (settings != null) unawaited(settings.markAipCompareHintSeen());
   }
 
+  /// 对比回答旁边的小按钮：标签 ↔ 上下卡片，立即生效并记住（和“Pilot 配置”里是同一项）。
+  void _setLayout(SettingsProvider? settings, AipCompareLayout layout) {
+    if (settings == null || settings.aipCompareLayout == layout) return;
+    Haptics.soft();
+    unawaited(settings.setAipCompareLayout(layout));
+  }
+
   @override
   Widget build(BuildContext context) {
     final tabs = widget.tabs;
@@ -322,7 +329,24 @@ class _AipCompareGroupState extends State<AipCompareGroup> {
           children: [
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 6, 12, 2),
-              child: _CompareTabBar(views: views, onSelect: _select),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: _CompareTabBar(views: views, onSelect: _select),
+                  ),
+                  if (settings != null) ...[
+                    const SizedBox(width: 6),
+                    _LayoutToggle(
+                      key: const ValueKey('aip-compare-layout-toggle'),
+                      label: AipCompare.layoutToggleToCards,
+                      icon: Lucide.Rows2,
+                      semanticLabel: AipCompare.layoutToggleToCardsSemantic,
+                      onTap: () =>
+                          _setLayout(settings, AipCompareLayout.cards),
+                    ),
+                  ],
+                ],
+              ),
             ),
             if (widget.isLatest && !(settings?.aipCompareHintSeen ?? true))
               _ContinueHint(onDismiss: _hintSeen),
@@ -348,6 +372,20 @@ class _AipCompareGroupState extends State<AipCompareGroup> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              if (settings != null)
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: _LayoutToggle(
+                      key: const ValueKey('aip-compare-layout-toggle'),
+                      label: AipCompare.layoutToggleToTabs,
+                      icon: Lucide.Columns2,
+                      semanticLabel: AipCompare.layoutToggleToTabsSemantic,
+                      onTap: () => _setLayout(settings, AipCompareLayout.tabs),
+                    ),
+                  ),
+                ),
               for (final (index, view) in views.indexed) ...[
                 if (index > 0) const SizedBox(height: 10),
                 _AnswerCard(
@@ -490,6 +528,62 @@ class _CompareTabBar extends StatelessWidget {
             child,
           ],
         ],
+      ),
+    );
+  }
+}
+
+/// 对比回答旁边的小切换按钮：标签 ↔ 上下卡片（和“Pilot 配置”里是同一项）。
+class _LayoutToggle extends StatelessWidget {
+  const _LayoutToggle({
+    super.key,
+    required this.label,
+    required this.icon,
+    required this.semanticLabel,
+    required this.onTap,
+  });
+  final String label;
+  final IconData icon;
+  final String semanticLabel;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final color = cs.onSurface.withValues(alpha: 0.62);
+    return Semantics(
+      button: true,
+      label: semanticLabel,
+      excludeSemantics: true,
+      child: IosCardPress(
+        onTap: onTap,
+        haptics: false,
+        pressedScale: 0.96,
+        pressedBlendStrength: 0.10,
+        borderRadius: BorderRadius.circular(12),
+        baseColor: Colors.transparent,
+        border: Border.all(
+          width: 1,
+          color: cs.outlineVariant.withValues(alpha: 0.55),
+        ),
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 14, color: color),
+            const SizedBox(width: 3),
+            Text(
+              label,
+              maxLines: 1,
+              style: TextStyle(
+                fontSize: 12.5,
+                height: 1.2,
+                fontWeight: AppFontWeights.medium,
+                color: color,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1009,6 +1103,35 @@ class _AnswerCardState extends State<_AnswerCard> {
   bool _overflowing = false;
   final ScrollController _scroll = ScrollController();
 
+  /// 卡片顶边在屏幕上的位置（用来在展开 / 收起前后对齐，别让页面乱跳）。
+  double? _cardTop() {
+    final box = context.findRenderObject();
+    if (box is! RenderBox || !box.attached || !box.hasSize) return null;
+    return box.localToGlobal(Offset.zero).dy;
+  }
+
+  /// 展开 / 收起：记下点之前卡片顶边的位置，布局完把外层列表的滚动位置补回来，
+  /// 让被点的这张卡（连同标题）停在原地，而不是展开往下撑、收起往上缩时整页跟着跳。
+  void _toggleExpanded() {
+    final before = _cardTop();
+    final outer = Scrollable.maybeOf(context);
+    setState(() => _expanded = !_expanded);
+    if (before == null || outer == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final after = _cardTop();
+      if (after == null || !outer.position.hasPixels) return;
+      final delta = after - before;
+      if (delta.abs() < 0.5) return;
+      final position = outer.position;
+      final target = (position.pixels + delta).clamp(
+        position.minScrollExtent,
+        position.maxScrollExtent,
+      );
+      if ((target - position.pixels).abs() > 0.5) position.jumpTo(target);
+    });
+  }
+
   @override
   void dispose() {
     _scroll.dispose();
@@ -1199,7 +1322,7 @@ class _AnswerCardState extends State<_AnswerCard> {
                           : AipCompare.expand,
                       icon: _expanded ? Lucide.ChevronUp : Lucide.ChevronDown,
                       color: cs.onSurface.withValues(alpha: 0.7),
-                      onTap: () => setState(() => _expanded = !_expanded),
+                      onTap: _toggleExpanded,
                     ),
                   const Spacer(),
                   if (text != null && text.isNotEmpty)

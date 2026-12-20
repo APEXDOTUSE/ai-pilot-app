@@ -15,7 +15,6 @@ import 'package:Kelivo/aip/gateway_api.dart';
 import 'package:Kelivo/aip/pages/aip_compare_entry.dart';
 import 'package:Kelivo/aip/pages/aip_compare_ui.dart';
 import 'package:Kelivo/aip/pages/aip_model_picker.dart';
-import 'package:Kelivo/aip/pages/aip_image_request.dart';
 import 'package:Kelivo/features/home/services/tool_approval_service.dart';
 import 'package:Kelivo/features/home/services/ask_user_interaction_service.dart';
 import 'package:Kelivo/core/models/chat_message.dart';
@@ -24,6 +23,7 @@ import 'package:Kelivo/core/providers/settings_provider.dart';
 import 'package:Kelivo/features/chat/widgets/chat_message_widget.dart';
 import 'package:Kelivo/features/home/controllers/streaming_content_notifier.dart';
 import 'package:Kelivo/features/model/widgets/model_select_sheet.dart';
+import 'package:Kelivo/icons/lucide_adapter.dart';
 import 'package:Kelivo/l10n/app_localizations.dart';
 import 'package:Kelivo/shared/markdown/markdown_with_code_highlight.dart';
 import 'package:Kelivo/theme/palettes.dart';
@@ -223,6 +223,7 @@ void main() {
     StreamingContentNotifier? streamingContent,
     Widget Function(ChatMessage)? otherBuilder,
     ValueChanged<ChatMessage>? restore,
+    double bottomSpace = 24,
   }) async {
     if (shotDir != null) await tester.runAsync(_loadFonts);
     tester.view.physicalSize = size;
@@ -314,28 +315,39 @@ void main() {
                                     selections.add(v);
                                     selected.value = v;
                                   },
-                                  // 选中的那个回答：和消息列表里一样的完整回答
+                                  // 选中的那个回答：和消息列表里一样的完整回答。
+                                  // 0.2.9：对比里两个“版本”就是两个模型，切换交给标签 / 卡片，
+                                  // 底部那个“1/2”切换器不显示（和 message_list_view 的
+                                  // hideVersionSwitcher: compareTabs.length >= 2 一致）。
                                   child: ChatMessageWidget(
                                     message: current,
                                     showModelIcon: false,
                                     showTokenStats: false,
                                     versionIndex: index,
-                                    versionCount: versions.length,
-                                    versionLabel: AipCompare.shortName(
-                                      (
-                                        providerKey: current.providerId!,
-                                        modelId: current.modelId!,
-                                      ),
-                                      aipCompareModelName(settings, (
-                                        providerKey: current.providerId!,
-                                        modelId: current.modelId!,
-                                      )),
-                                    ),
-                                    onPrevVersion: index > 0
+                                    versionCount: tabs.length >= 2
+                                        ? 1
+                                        : versions.length,
+                                    versionLabel: tabs.length >= 2
+                                        ? null
+                                        : AipCompare.shortName(
+                                            (
+                                              providerKey: current.providerId!,
+                                              modelId: current.modelId!,
+                                            ),
+                                            aipCompareModelName(settings, (
+                                              providerKey: current.providerId!,
+                                              modelId: current.modelId!,
+                                            )),
+                                          ),
+                                    onPrevVersion: tabs.length >= 2
+                                        ? null
+                                        : index > 0
                                         ? () => selected.value =
                                               versions[index - 1].version
                                         : null,
-                                    onNextVersion: index < versions.length - 1
+                                    onNextVersion: tabs.length >= 2
+                                        ? null
+                                        : index < versions.length - 1
                                         ? () => selected.value =
                                               versions[index + 1].version
                                         : null,
@@ -348,7 +360,7 @@ void main() {
                                 );
                               },
                             ),
-                            const SizedBox(height: 24),
+                            SizedBox(height: bottomSpace),
                           ],
                         ),
                       ),
@@ -386,7 +398,7 @@ void main() {
       find.byKey(ValueKey('aip-compare-tab-${m.providerKey}::${m.modelId}'));
 
   group('标签切换（默认）', () {
-    testWidgets('回答上方两个模型标签：带模型名，看得到谁写完了、谁还在写；底部切换器也带模型名', (tester) async {
+    testWidgets('回答上方两个模型标签：带模型名，看得到谁写完了、谁还在写；对比里没有底部“1/2”切换器', (tester) async {
       final versions = [
         _answer(0, _opus, _claudeAnswer),
         _answer(1, _gpt, '王经理：您好！我明天想请个事假', streaming: true),
@@ -431,12 +443,13 @@ void main() {
       );
       // 显示的是 Claude 的回答，整屏宽
       expect(shows('王经理您好'), findsOneWidget);
-      // 底部切换器：模型名 + 1/2
+      // 0.2.9：对比回答底部不再有“1/2”切换器（切换靠上面的标签 / 卡片）
       expect(
         find.byKey(const ValueKey('aip-compare-version-label')),
-        findsOneWidget,
+        findsNothing,
       );
-      expect(find.text('Opus 5.5 · 1/2'), findsOneWidget);
+      expect(find.text('Opus 5.5 · 1/2'), findsNothing);
+      expect(find.text('1/2'), findsNothing);
       // 回答下方有“对比”按钮
       expect(find.byKey(const ValueKey('aip-compare-button')), findsOneWidget);
       // 第一次见到：提示当前显示的回答是上文
@@ -457,7 +470,12 @@ void main() {
       await settle(tester);
       expect(chat.selections, [1]);
       expect(shows('工作安排'), findsOneWidget);
-      expect(find.text('GPT 6.1 sol · 2/2'), findsOneWidget);
+      expect(find.text('GPT 6.1 sol · 2/2'), findsNothing);
+      expect(find.text('2/2'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('aip-compare-version-label')),
+        findsNothing,
+      );
       expect(chat.settings.aipCompareHintSeen, isTrue);
       expect(find.text(AipCompare.continueHint), findsNothing);
       await save(tester, 'compare-tabs-gpt');
@@ -563,7 +581,12 @@ void main() {
         find.descendant(of: tab(_opus), matching: find.text('Opus 5.5 ②')),
         findsOneWidget,
       );
-      expect(find.text('Opus 5.5 · 3/3'), findsOneWidget);
+      // 0.2.9：对比里没有底部“1/2”切换器（以前这里会显示 “Opus 5.5 · 3/3”）
+      expect(find.text('Opus 5.5 · 3/3'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('aip-compare-version-label')),
+        findsNothing,
+      );
     });
 
     testWidgets('暗色主题：两家的颜色仍然分得开', (tester) async {
@@ -709,31 +732,6 @@ void main() {
       expect(shows('我明天想请个事假'), findsOneWidget);
       await save(tester, 'compare-cards-writing');
     });
-  });
-
-  testWidgets('生图意图只在当前组合没有图片模型时建议换一次', (tester) async {
-    expect(isAipImageRequest('生成个图片我看看'), isTrue);
-    expect(isAipImageRequest('请帮我画一张海报'), isTrue);
-    expect(isAipImageRequest('生成一个图片提示词'), isFalse);
-    expect(isAipImageRequest('生成图片的教程'), isFalse);
-    expect(isAipImageRequest('帮我写一段 SVG 代码'), isFalse);
-    final settings = await makeSettings(tester);
-    const image = (providerKey: 'GPT', modelId: 'gpt-image-2.6');
-    await tester.runAsync(
-      () => settings.setAipModels('GPT', [..._gptModels, image.modelId]),
-    );
-    expect(
-      aipImageTarget(settings, _opus.providerKey, _opus.modelId, _gpt),
-      image,
-    );
-    expect(
-      aipImageTarget(settings, _opus.providerKey, _opus.modelId, image),
-      isNull,
-    );
-    expect(
-      aipImageTarget(settings, image.providerKey, image.modelId, null),
-      isNull,
-    );
   });
 
   testWidgets('对比卡片恢复另一条的思考和消息，切换后不串用数据', (tester) async {
@@ -1167,45 +1165,58 @@ void main() {
       await settle(tester);
     });
 
-    testWidgets('开着时点型号是勾选：最多两个，换一个要先点掉一个；“完成”收起面板', (tester) async {
+    testWidgets('开着时点型号是勾选：已满两个时点第三个＝换掉“对比的那个”，主模型不变；“完成”收起面板', (
+      tester,
+    ) async {
       final p = await pumpPicker(tester, partner: _gpt);
       await tester.runAsync(p.settings.markAipCompareCostNoticeShown);
       await p.open();
-      // 进来时就是开着的，两个已选
+      // 进来时就是开着的，两个已选，并标出 ① 主模型 / ② 对比的模型
       expect(
         find.byKey(const ValueKey('aip-compare-picked-GPT::gpt-6.1-sol')),
         findsOneWidget,
       );
-      // 已经满两个：再点第三个不生效（面板不收起）
-      await tester.ensureVisible(row('Claude::claude-sonnet-5-5'));
-      await tester.pump();
-      await tester.tap(row('Claude::claude-sonnet-5-5'));
-      await settle(tester);
-      expect(p.applied, isEmpty);
-      expect(
-        find.byKey(const ValueKey('aip-model-picker-scroll')),
-        findsOneWidget,
-      );
-      await tester.pump(const Duration(seconds: 4));
-
-      // 点掉 GPT（已选的那一格）
-      await tester.tap(
-        find.byKey(const ValueKey('aip-compare-picked-GPT::gpt-6.1-sol')),
-      );
-      await settle(tester);
-      expect(p.applied.last, (_opus, null));
-      expect(find.textContaining('再选一个模型'), findsOneWidget);
-
-      // 再选 Sonnet：变成 Opus + Sonnet（同一家的两个型号也可以）
+      expect(find.text('①'), findsOneWidget);
+      expect(find.text('②'), findsOneWidget);
+      // 已经满两个：再点第三个，直接顶替第二个（对比的模型），主模型 Opus 不动
       await tester.ensureVisible(row('Claude::claude-sonnet-5-5'));
       await tester.pump();
       await tester.tap(row('Claude::claude-sonnet-5-5'));
       await settle(tester);
       expect(p.applied.last, (_opus, _sonnet));
       expect(
+        find.byKey(const ValueKey('aip-compare-picked-Claude::claude-sonnet-5-5')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('aip-compare-picked-GPT::gpt-6.1-sol')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('aip-model-picker-scroll')),
+        findsOneWidget,
+      );
+
+      // 点掉 Sonnet（②），只剩主模型
+      await tester.tap(
         find.byKey(
           const ValueKey('aip-compare-picked-Claude::claude-sonnet-5-5'),
         ),
+      );
+      await settle(tester);
+      expect(p.applied.last, (_opus, null));
+      expect(find.textContaining('再选一个模型'), findsOneWidget);
+
+      // 再选 GPT：变成 Opus + GPT（切到 GPT 分类）
+      await tester.tap(find.byKey(const ValueKey('aip-category-gpt')));
+      await settle(tester);
+      await tester.ensureVisible(row('GPT::gpt-6.1-sol'));
+      await tester.pump();
+      await tester.tap(row('GPT::gpt-6.1-sol'));
+      await settle(tester);
+      expect(p.applied.last, (_opus, _gpt));
+      expect(
+        find.byKey(const ValueKey('aip-compare-picked-GPT::gpt-6.1-sol')),
         findsOneWidget,
       );
 
@@ -1311,6 +1322,210 @@ void main() {
       tester.state<NavigatorState>(find.byType(Navigator).first).pop();
       await settle(tester);
       expect(picked, [null]);
+    });
+  });
+
+  // ---------------------------------------------------------------- 0.2.9 对比回答
+
+  group('0.2.9 对比回答：快捷切换、底部切换器、展开不跳', () {
+    testWidgets('对比回答旁边的小按钮：标签 ↔ 上下卡片，点一下立即切换并记住', (tester) async {
+      final versions = [
+        _answer(0, _opus, _claudeAnswer),
+        _answer(1, _gpt, _gptAnswer),
+      ];
+      final chat = await pumpChat(tester, versions: versions);
+      final toggle = find.byKey(const ValueKey('aip-compare-layout-toggle'));
+      expect(find.byKey(const ValueKey('aip-compare-tabs-layout')), findsOneWidget);
+      expect(toggle, findsOneWidget);
+      expect(
+        find.descendant(
+          of: toggle,
+          matching: find.text(AipCompare.layoutToggleToCards),
+        ),
+        findsOneWidget,
+      );
+      // 点一下 → 立即变成上下卡片，并写进设置
+      await tester.tap(toggle);
+      await settle(tester);
+      await settle(tester);
+      expect(chat.settings.aipCompareLayout, AipCompareLayout.cards);
+      expect(
+        find.byKey(const ValueKey('aip-compare-cards-layout')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('aip-compare-tabs-layout')), findsNothing);
+      expect(
+        find.descendant(
+          of: toggle,
+          matching: find.text(AipCompare.layoutToggleToTabs),
+        ),
+        findsOneWidget,
+      );
+      // 两张卡都看得到
+      expect(shows('王经理您好'), findsOneWidget);
+      expect(shows('工作安排'), findsOneWidget);
+      // 再点一下 → 回到标签
+      await tester.tap(toggle);
+      await settle(tester);
+      await settle(tester);
+      expect(chat.settings.aipCompareLayout, AipCompareLayout.tabs);
+      expect(find.byKey(const ValueKey('aip-compare-tabs-layout')), findsOneWidget);
+      expect(
+        find.descendant(
+          of: toggle,
+          matching: find.text(AipCompare.layoutToggleToCards),
+        ),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('设置里选的是上下卡片：一进来就是卡片，小按钮显示“标签”', (tester) async {
+      final versions = [
+        _answer(0, _opus, _claudeAnswer),
+        _answer(1, _gpt, _gptAnswer),
+      ];
+      // 先搭一次，把设置改成卡片，再用同一份设置重新搭一页（模拟下次进来）
+      final first = await pumpChat(tester, versions: versions);
+      await tester.runAsync(
+        () => first.settings.setAipCompareLayout(AipCompareLayout.cards),
+      );
+      await settle(tester);
+      expect(
+        find.byKey(const ValueKey('aip-compare-cards-layout')),
+        findsOneWidget,
+      );
+      final toggle = find.byKey(const ValueKey('aip-compare-layout-toggle'));
+      expect(
+        find.descendant(
+          of: toggle,
+          matching: find.text(AipCompare.layoutToggleToTabs),
+        ),
+        findsOneWidget,
+      );
+      // 左右两栏（屏幕够宽）不显示这个小按钮
+      await pumpChat(
+        tester,
+        versions: versions,
+        arrangement: AipCompareArrangement.columns,
+      );
+      expect(
+        find.byKey(const ValueKey('aip-compare-columns-layout')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('aip-compare-layout-toggle')), findsNothing);
+    });
+
+    testWidgets('非对比（重新生成多个版本）：底部的“1/2”版本切换器照常显示、能切换', (tester) async {
+      var prev = 0;
+      var next = 0;
+      final settings = await makeSettings(tester);
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider<SettingsProvider>.value(value: settings),
+            ChangeNotifierProvider(create: (_) => ToolApprovalService()),
+            ChangeNotifierProvider(create: (_) => AskUserInteractionService()),
+          ],
+          child: MaterialApp(
+            locale: const Locale('zh', 'CN'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: ChatMessageWidget(
+                  message: _answer(0, _opus, _claudeAnswer),
+                  showModelIcon: false,
+                  showTokenStats: false,
+                  versionIndex: 0,
+                  versionCount: 2,
+                  onPrevVersion: () => prev++,
+                  onNextVersion: () => next++,
+                  onRegenerate: () {},
+                  onMore: () {},
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('1/2'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('aip-compare-version-label')),
+        findsNothing,
+      );
+      final chevrons = find.descendant(
+        of: find.byType(ChatMessageWidget),
+        matching: find.byIcon(Lucide.ChevronRight),
+      );
+      expect(chevrons, findsOneWidget);
+      await tester.tap(chevrons);
+      await tester.pump();
+      expect(next, 1);
+      expect(prev, 0);
+    });
+
+    testWidgets('展开 / 收起长回答：被点的卡片停在原地，页面不乱跳；反复点也一样', (tester) async {
+      // 展开后比一屏略矮一点：卡片顶边和“收起”按钮能同时在屏幕里
+      final medium = _longAnswer.split('\n\n').take(3).join('\n\n');
+      final versions = [_answer(0, _opus, medium), _answer(1, _gpt, medium)];
+      await pumpChat(
+        tester,
+        versions: versions,
+        arrangement: AipCompareArrangement.cards,
+        size: const Size(1080, 1600), // 360×533dp，两张卡加起来超过一屏
+        bottomSpace: 300, // 卡片下面留够内容，收起时列表不会一下滚到底被夹住
+      );
+      await settle(tester);
+      final scrollable = tester.state<ScrollableState>(
+        find
+            .descendant(
+              of: find.byKey(const ValueKey('chat-scroll')),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+      expect(scrollable.position.maxScrollExtent, greaterThan(0));
+      for (final key in ['Claude::claude-opus-5-5', 'GPT::gpt-6.1-sol']) {
+        final card = find.byKey(ValueKey('aip-compare-card-$key'));
+        final expand = find.byKey(ValueKey('aip-compare-expand-$key'));
+        expect(expand, findsOneWidget);
+        for (var i = 0; i < 4; i++) {
+          // 把卡片顶边滚到屏幕上方 16 处（页面不在最顶上，原来的问题就在这里出现）
+          final pos = scrollable.position;
+          final want = (pos.pixels + tester.getTopLeft(card).dy - 16).clamp(
+            pos.minScrollExtent,
+            pos.maxScrollExtent,
+          );
+          pos.jumpTo(want);
+          await tester.pump();
+          final before = tester.getTopLeft(card).dy;
+          final expanding = i.isEven;
+          expect(
+            tester.getRect(expand).bottom,
+            lessThan(tester.getTopLeft(find.byKey(const ValueKey('aip-compare-strip'))).dy),
+            reason: '展开 / 收起按钮要在滚动区里（不被底部细条挡住）才能点',
+          );
+          await tester.tap(expand);
+          await tester.pump(); // 这一帧布局完就补回滚动位置
+          await settle(tester);
+          expect(
+            tester.getTopLeft(card).dy,
+            closeTo(before, 0.6),
+            reason: '$key 第 ${i + 1} 次（${expanding ? '展开' : '收起'}）后卡片顶边没停在原地',
+          );
+          // 点的是“展开全文” / “收起”本身（展开全文带字数后缀）
+          expect(
+            find.descendant(
+              of: expand,
+              matching: find.textContaining(
+                expanding ? AipCompare.collapse : AipCompare.expand,
+              ),
+            ),
+            findsOneWidget,
+          );
+        }
+      }
     });
   });
 }

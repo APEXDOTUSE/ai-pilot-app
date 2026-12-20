@@ -177,7 +177,8 @@ void main() {
       expect(AipUpstreamErrors.isBusy(error), isTrue);
       // 人话里没有 App 自己拼的前缀，也没有英文原文
       final summary = found.summary();
-      expect(summary, '模型那边暂时繁忙，请稍后重试，或者换个模型。');
+      expect(summary, startsWith('模型那边暂时繁忙（503 / 过载）。'));
+      expect(summary, contains('“Claude Code 模拟”'));
       for (final banned in [
         'Provider error',
         'HttpException',
@@ -319,7 +320,7 @@ void main() {
     test('气泡里：一句人话 + 可以展开的“详情”（原文），不直接堆 HttpException', () {
       final found = AipUpstreamErrors.classify(_inStream(_gptOverloadedLine))!;
       final message = found.message();
-      expect(message, startsWith('模型那边暂时繁忙，请稍后重试，或者换个模型。'));
+      expect(message, startsWith('模型那边暂时繁忙（503 / 过载）。'));
       expect(message.contains('HttpException'), isFalse);
       expect(message.contains('Provider error'), isFalse);
 
@@ -671,7 +672,7 @@ void main() {
       final found = AipUpstreamErrors.classify(r.error!)!;
       expect(found.kind, AipUpstreamKind.busy);
       final message = found.message(retries: 2);
-      expect(message, startsWith('模型那边暂时繁忙，已经自动重试了 2 次还是不行。'));
+      expect(message, startsWith('模型那边暂时繁忙（503 / 过载），已经自动重试了 2 次还是不行。'));
       expect(message, contains('Our servers are currently overloaded'));
       expect(message.contains('Provider error'), isFalse);
       expect(message.contains('HttpException'), isFalse);
