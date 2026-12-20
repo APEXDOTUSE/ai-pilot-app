@@ -103,11 +103,9 @@ abstract final class AipConfig {
   static const String upstreamRepo = 'https://github.com/Chevey339/kelivo';
   static const String upstreamCopyright = 'Copyright (C) Kelivo 作者及贡献者';
 
-  /// 改造版源码的位置：内部 GitLab 的 ai-pilot 仓库，分支 mobile。
-  /// 这里只写仓库名和分支、不写完整网址：那个仓库的网址里带有本应用不得出现的旧品牌字样，
-  /// 而且是内部地址，用户打不开。对外分发前要换成公开可访问的仓库地址，填进 [sourceRepo]
-  /// （填了之后“关于”页那一行会变成可点的链接）。
-  static const String sourceRepo = '';
+  /// 改造版源码的公开地址（AGPL-3.0 要求用户能拿到完整源码）。“关于”页那一行是可点的链接；
+  /// 留空时显示 [sourceRepoPlaceholder]。
+  static const String sourceRepo = 'https://github.com/APEXDOTUSE/ai-pilot-app';
   static const String sourceRepoPlaceholder =
       'AI Pilot 的 GitLab 仓库（ai-pilot），分支 mobile';
 }

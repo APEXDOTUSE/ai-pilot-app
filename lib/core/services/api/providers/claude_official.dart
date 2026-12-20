@@ -1,5 +1,6 @@
-// AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-17. See MODIFICATIONS.md.
+// AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-20. See MODIFICATIONS.md.
 import '../../network/provider_http_exception.dart';
+import '../../../../aip/aip_config.dart';
 import '../request_history_context.dart';
 import '../request_image_context.dart';
 import '../../../utils/provider_url.dart';
@@ -242,6 +243,12 @@ Stream<StreamChunk> sendClaudeStream(
       );
 
   // Headers (constant across rounds)
+  // AI Pilot（0.2.6）：发往本平台网关时使用兼容的请求头（User-Agent / x-app），
+  // 避免部分分组的请求失败（手机上显示“模型那边暂时繁忙”）。
+  // 只对我们自己的网关带；OAuth 官方直连那条路本来就有。
+  final isAipGateway =
+      (Uri.tryParse(config.baseUrl.trim())?.host.toLowerCase() ?? '') ==
+      AipConfig.gatewayHost;
   final baseHeaders = customHeaders(
     config,
     modelId,
@@ -252,6 +259,10 @@ Stream<StreamChunk> sendClaudeStream(
       'anthropic-version': '2023-06-01',
       'Content-Type': 'application/json',
       'Accept': stream ? 'text/event-stream' : 'application/json',
+      if (isAipGateway) ...<String, String>{
+        'User-Agent': 'claude-cli/$claudeCodeVersion (external, cli)',
+        'x-app': 'cli',
+      },
     },
     assistantHeaders: extraHeaders,
   );

@@ -35,7 +35,21 @@ class _FakeCapture implements AsrAudioCapture {
   bool permission = true;
   int? rate;
   bool started = false, stopped = false, cancelled = false, disposed = false;
+  int starts = 0;
   StreamController<Uint8List>? _controller;
+
+  /// 现在开着几路（start 之后、stop / cancel 之前）、最多同时开过几路。
+  int open = 0;
+  int maxOpen = 0;
+
+  /// 按顺序记下 start / stop / cancel。
+  final List<String> events = <String>[];
+
+  /// 让 cancel 拖一会儿（模拟真的录音组件关得慢）。
+  Duration cancelDelay = Duration.zero;
+
+  /// 说过的块数（每块的内容 = 它的序号）。
+  int spoken = 0;
 
   @override
   Future<bool> hasPermission() async => permission;
@@ -44,25 +58,36 @@ class _FakeCapture implements AsrAudioCapture {
   Future<Stream<Uint8List>> start({required int sampleRate}) async {
     rate = sampleRate;
     started = true;
+    starts++;
+    events.add('start');
+    open++;
+    if (open > maxOpen) maxOpen = open;
     return (_controller = StreamController<Uint8List>()).stream;
   }
 
   /// 说 [chunks] 块（每块 4096 字节，和真的录音组件一样）。
   void speak(int chunks) {
     for (var i = 0; i < chunks; i++) {
-      _controller?.add(Uint8List(4096));
+      final c = _controller;
+      if (c == null || c.isClosed) return;
+      c.add(Uint8List(4096)..fillRange(0, 4096, spoken++ % 256));
     }
   }
 
   @override
   Future<void> stop() async {
     stopped = true;
+    events.add('stop');
+    if (open > 0) open--;
     await _controller?.close();
   }
 
   @override
   Future<void> cancel() async {
     cancelled = true;
+    events.add('cancel');
+    if (cancelDelay > Duration.zero) await Future<void>.delayed(cancelDelay);
+    if (open > 0) open--;
     await _controller?.close();
   }
 
@@ -77,6 +102,8 @@ String _cred() => _key;
 class _Peer {
   final List<Map<String, dynamic>> texts = <Map<String, dynamic>>[];
   final List<int> frames = <int>[];
+  // 收到的全部音频（按顺序拼起来）
+  final BytesBuilder audio = BytesBuilder();
   final StreamController<dynamic> toApp = StreamController<dynamic>();
   bool closedByApp = false;
   int _seq = 0;
@@ -144,6 +171,7 @@ class _MemorySocket extends Stream<dynamic> implements WebSocket {
       peer.texts.add(jsonDecode(data) as Map<String, dynamic>);
     } else if (data is List<int>) {
       peer.frames.add(data.length);
+      peer.audio.add(data);
     }
   }
 
@@ -350,10 +378,8 @@ void main() {
     void Function(_Peer peer) onConnect = (p) => p.ready();
     AipSession? previousSession;
 
-    setUp(() {
-      capture = _FakeCapture();
-      onConnect = (p) => p.ready();
-      peers = [];
+    /// 默认的连接：记下这一头，连上后按 [onConnect] 回应（握手检查密钥）。
+    void defaultConnector() {
       AipAsrSession.debugConnector = (url, headers) async {
         expect(url.toString(), 'wss://claude-gpt.cc/aip-asr/v1/stream');
         expect(headers['Authorization'], 'Bearer $_key');
@@ -363,6 +389,13 @@ void main() {
         scheduleMicrotask(() => onConnect(peer));
         return peer.socket;
       };
+    }
+
+    setUp(() {
+      capture = _FakeCapture();
+      onConnect = (p) => p.ready();
+      peers = [];
+      defaultConnector();
       debugAipMicrophonePermission = () async => PermissionStatus.granted;
       sent = [];
     });
@@ -385,7 +418,7 @@ void main() {
 
     /// 让提示条和各种收尾的计时器走完。
     Future<void> finishUp(WidgetTester tester) async {
-      await tester.pump(const Duration(seconds: 9));
+      await tester.pump(const Duration(seconds: 12));
       await tester.pump(const Duration(seconds: 1));
     }
 
@@ -511,13 +544,13 @@ void main() {
     /// 往“转文字”那边（上滑的同时朝屏幕中间横移）要挪的量。
     Offset toTextShift(WidgetTester tester) {
       final x = tester.getCenter(holdLayer).dx;
-      final width = tester.view.physicalSize.width / tester.view.devicePixelRatio;
+      final width =
+          tester.view.physicalSize.width / tester.view.devicePixelRatio;
       return Offset(x < width / 2 ? 110 : -110, -130);
     }
 
-    String panelText(WidgetTester tester) => tester
-        .widget<Text>(find.byKey(const ValueKey('aip-hold-text')))
-        .data!;
+    String panelText(WidgetTester tester) =>
+        tester.widget<Text>(find.byKey(const ValueKey('aip-hold-text'))).data!;
 
     testWidgets('按住空输入框：大面板边说边出字，松手等最后一句定稿后发出去；第一次有引导', (tester) async {
       await open(tester);
@@ -534,7 +567,7 @@ void main() {
       await settle(tester, 2);
       expect(panelText(tester), '今天天气不错');
       await finger.up();
-      await settle(tester, 2);
+      await settle(tester, 4);
       expect(panel, findsNothing);
       expect(peer.got('stop'), isTrue);
       expect(sent, isEmpty, reason: '最后一句还没定稿，先等');
@@ -577,7 +610,7 @@ void main() {
       await tester.pump();
       expect(find.text('松开 转文字（不发送）'), findsOneWidget);
       await finger.up();
-      await settle(tester, 2);
+      await settle(tester, 4);
       expect(peer.got('stop'), isTrue);
       peer.finalText(0, '先记下来。');
       peer.done('stop');
@@ -586,7 +619,10 @@ void main() {
       expect(text.text, '先记下来。');
       expect(asr.isActive, isFalse);
       // 进入编辑
-      await tester.enterText(find.byType(EditableText).first, '${text.text}再改改');
+      await tester.enterText(
+        find.byType(EditableText).first,
+        '${text.text}再改改',
+      );
       expect(text.text, '先记下来。再改改');
       expect(sent, isEmpty);
       await finishUp(tester);
@@ -599,7 +635,7 @@ void main() {
       await settle(tester, 2); // 合计约 0.48 秒
       expect(panel, findsOneWidget);
       await finger.up();
-      await settle(tester, 2);
+      await settle(tester, 4);
       expect(find.text('说话时间太短'), findsOneWidget);
       expect(panel, findsNothing);
       expect(sent, isEmpty);
@@ -607,11 +643,13 @@ void main() {
       await finishUp(tester);
     });
 
-    testWidgets('按住说话：“太短”从手指按下算——按下约 0.8 秒（开始录音后才 0.5 秒）松手照常发送', (tester) async {
+    testWidgets('按住说话：“太短”从手指按下算——按下约 0.8 秒（开始录音后才 0.5 秒）松手照常发送', (
+      tester,
+    ) async {
       await open(tester);
       final (finger, peer) = await holdInput(tester); // 按下后约 0.8 秒
       await finger.up();
-      await settle(tester, 2);
+      await settle(tester, 4);
       expect(find.text('说话时间太短'), findsNothing);
       expect(peer.got('stop'), isTrue);
       peer.finalText(0, '好。');
@@ -628,11 +666,11 @@ void main() {
       peer.partial(0, '网络有点慢');
       await settle(tester, 2);
       await finger.up();
-      await settle(tester, 2);
+      await settle(tester, 4);
       expect(peer.got('stop'), isTrue);
       expect(sent, isEmpty);
       // 服务那边一直不回 final / done
-      for (var i = 0; i < 4; i++) {
+      for (var i = 0; i < 5; i++) {
         await settle(tester, 6);
       }
       expect(sent, hasLength(1));
@@ -646,13 +684,629 @@ void main() {
       final (finger, peer) = await holdInput(tester);
       await tester.pump(const Duration(milliseconds: 400));
       await finger.up();
-      await settle(tester, 2);
+      await settle(tester, 4);
       peer.done('stop');
       await settle(tester);
       expect(sent, isEmpty);
       expect(text.text, '');
       expect(find.text('没有识别到内容，这次没有发送'), findsOneWidget);
       expect(asr.isActive, isFalse);
+      await finishUp(tester);
+    });
+
+    // ------------------------------------------------ 0.2.5 按下就开始录（微信式），前几个字不丢
+
+    /// 收到的音频是不是正好第 0～n-1 块、按顺序、一块不少。
+    void expectChunks(_Peer peer, int n) {
+      final bytes = peer.audio.toBytes();
+      expect(
+        bytes.length,
+        n * 4096,
+        reason: '收到 ${bytes.length ~/ 4096} 块，应该是 $n 块',
+      );
+      for (var i = 0; i < n; i++) {
+        expect(bytes[i * 4096], i % 256, reason: '第 $i 块');
+        expect(bytes[i * 4096 + 4095], i % 256, reason: '第 $i 块');
+      }
+    }
+
+    testWidgets('0.2.5 点一下空输入框：按下就开始录，松手（不是按住）整段丢掉，不连服务、不发音频', (tester) async {
+      await open(tester);
+      final finger = await tester.startGesture(tester.getCenter(holdLayer));
+      await tester.pump(const Duration(milliseconds: 30));
+      expect(capture.started, isTrue, reason: '手指一按下麦克风就开始录');
+      capture.speak(1);
+      await tester.pump(const Duration(milliseconds: 60));
+      await finger.up();
+      await settle(tester, 2);
+      expect(capture.cancelled, isTrue, reason: '点一下：录的那段丢掉、麦克风关掉');
+      expect(capture.disposed, isTrue);
+      expect(peers, isEmpty, reason: '点一下不连语音服务');
+      expect(asr.isActive, isFalse);
+      expect(panel, findsNothing);
+      expect(sent, isEmpty);
+      await finishUp(tester);
+    });
+
+    testWidgets('0.2.5 按下就说：连上之前说的也一块不少、按顺序发出去，然后照常发送', (tester) async {
+      await open(tester);
+      onConnect = (_) {}; // 服务那边先不回 ready（模拟连接 + 验证密钥很慢）
+      final finger = await tester.startGesture(tester.getCenter(holdLayer));
+      await tester.pump(const Duration(milliseconds: 20));
+      capture.speak(2); // 按下后马上开口（长按还没识别出来）
+      await tester.pump(const Duration(milliseconds: 310));
+      expect(panel, findsOneWidget);
+      expect(find.text('松开 发送'), findsOneWidget, reason: '已经在录了');
+      expect(peers, hasLength(1));
+      capture.speak(2); // 还在连
+      await settle(tester, 3);
+      expect(asr.isListening, isFalse);
+      final peer = peers.single;
+      peer.ready();
+      await settle(tester, 3);
+      expect(asr.isListening, isTrue);
+      capture.speak(2);
+      peer.partial(0, '一二三四五六');
+      await settle(tester, 2);
+      await finger.up();
+      await settle(tester, 4);
+      expect(peer.got('stop'), isTrue);
+      expectChunks(peer, 6);
+      peer.finalText(0, '一二三四五六。');
+      peer.done('stop');
+      await settle(tester);
+      expect(sent.map((s) => s.text), ['一二三四五六。']);
+      expect(asr.isActive, isFalse);
+      await finishUp(tester);
+    });
+
+    testWidgets('0.2.5 松手时还没连上：等连上再结束，说过的话照样发出去', (tester) async {
+      await open(tester);
+      onConnect = (_) {};
+      final finger = await tester.startGesture(tester.getCenter(holdLayer));
+      await tester.pump(const Duration(milliseconds: 20));
+      capture.speak(3);
+      await tester.pump(const Duration(milliseconds: 320));
+      await settle(tester, 4); // 按下约 0.66 秒，够长
+      await finger.up();
+      await settle(tester, 4);
+      expect(asr.isActive, isTrue, reason: '不因为还没连上就丢掉');
+      // 松手 + 尾音后麦克风就停了：之后说的话不再录进去
+      expect(capture.stopped, isTrue);
+      capture.speak(2);
+      final peer = peers.single;
+      expect(peer.got('cancel'), isFalse);
+      peer.ready();
+      await settle(tester, 4);
+      expect(peer.got('stop'), isTrue);
+      expectChunks(peer, 3);
+      peer.finalText(0, '短句。');
+      peer.done('stop');
+      await settle(tester);
+      expect(sent.map((s) => s.text), ['短句。']);
+      await finishUp(tester);
+    });
+
+    testWidgets('0.2.5 上滑取消 / 太短：从按下就录的那段也一起丢掉', (tester) async {
+      await open(tester);
+      // 上滑取消
+      var finger = await tester.startGesture(tester.getCenter(holdLayer));
+      await tester.pump(const Duration(milliseconds: 20));
+      capture.speak(2);
+      await tester.pump(const Duration(milliseconds: 320));
+      await settle(tester);
+      await finger.moveBy(const Offset(0, -130));
+      await tester.pump();
+      await finger.up();
+      await settle(tester);
+      expect(capture.cancelled, isTrue);
+      expect(peers.last.got('cancel'), isTrue);
+      expect(peers.last.got('stop'), isFalse);
+      expect(sent, isEmpty);
+      expect(asr.isActive, isFalse);
+      await finishUp(tester);
+      // 太短
+      capture.cancelled = false;
+      finger = await tester.startGesture(tester.getCenter(holdLayer));
+      await tester.pump(const Duration(milliseconds: 320));
+      await settle(tester, 2);
+      await finger.up();
+      await settle(tester, 2);
+      expect(find.text('说话时间太短'), findsOneWidget);
+      expect(capture.cancelled, isTrue);
+      expect(peers.last.got('stop'), isFalse);
+      expect(sent, isEmpty);
+      await finishUp(tester);
+    });
+
+    testWidgets('0.2.5 转文字：从按下就录的那段也在，文字留在输入框不发送', (tester) async {
+      await open(tester);
+      final finger = await tester.startGesture(tester.getCenter(holdLayer));
+      await tester.pump(const Duration(milliseconds: 20));
+      capture.speak(2);
+      await tester.pump(const Duration(milliseconds: 320));
+      await settle(tester);
+      final peer = peers.last;
+      capture.speak(1);
+      await finger.moveBy(toTextShift(tester));
+      await tester.pump();
+      await finger.up();
+      await settle(tester, 4);
+      expect(peer.got('stop'), isTrue);
+      expectChunks(peer, 3);
+      peer.finalText(0, '记一下。');
+      peer.done('stop');
+      await settle(tester);
+      expect(sent, isEmpty);
+      expect(text.text, '记一下。');
+      await finishUp(tester);
+    });
+
+    // ------------------------------------------------ 0.2.5 反馈：不显示“正在连接”，失败了才说
+
+    final noConnectWords = find.textContaining('连接');
+
+    testWidgets('0.2.5 按住后马上就是录音的样子：连接再慢也不出现“连接”字样，波形和“松开 发送”照常，连上后字接着出', (
+      tester,
+    ) async {
+      await open(tester);
+      onConnect = (_) {}; // 服务那边迟迟不回 ready
+      final finger = await tester.startGesture(tester.getCenter(holdLayer));
+      await tester.pump(const Duration(milliseconds: 20));
+      capture.speak(2);
+      await tester.pump(const Duration(milliseconds: 320));
+      expect(panel, findsOneWidget);
+      expect(find.text('松开 发送'), findsOneWidget);
+      expect(find.text('请说话…'), findsOneWidget);
+      expect(find.text('松开发送 · 上滑取消'), findsOneWidget);
+      expect(noConnectWords, findsNothing);
+      for (var i = 0; i < 3; i++) {
+        capture.speak(1);
+        await settle(tester, 3);
+        expect(asr.isListening, isFalse);
+        expect(noConnectWords, findsNothing);
+        expect(find.text('松开 发送'), findsOneWidget);
+      }
+      final peer = peers.single;
+      peer.ready();
+      await settle(tester, 2);
+      peer.partial(0, '连上以后出字');
+      await settle(tester, 2);
+      expect(panelText(tester), '连上以后出字');
+      await finger.up();
+      await settle(tester, 4);
+      expectChunks(peer, 5);
+      peer.finalText(0, '连上以后出字。');
+      peer.done('stop');
+      await settle(tester);
+      expect(sent.map((s) => s.text), ['连上以后出字。']);
+      await finishUp(tester);
+    });
+
+    /// 第一次连接一直不回（网络很差），之后的连接正常。
+    void hangFirstConnect(List<Completer<WebSocket>> hung) {
+      AipAsrSession.debugConnector = (url, headers) {
+        if (hung.isEmpty) {
+          final c = Completer<WebSocket>();
+          hung.add(c);
+          return c.future;
+        }
+        final peer = _Peer();
+        peers.add(peer);
+        scheduleMicrotask(peer.ready);
+        return Future.value(peer.socket);
+      };
+    }
+
+    testWidgets(
+      '0.2.5 一直连不上：松手后不报“连接”，等一会儿提示网络不好、这次没发；点“重试”用留着的录音再识别，文字进输入框不发送',
+      (tester) async {
+        await open(tester);
+        final hung = <Completer<WebSocket>>[];
+        hangFirstConnect(hung);
+        final finger = await tester.startGesture(tester.getCenter(holdLayer));
+        await tester.pump(const Duration(milliseconds: 20));
+        capture.speak(2);
+        await tester.pump(const Duration(milliseconds: 320));
+        await settle(tester, 4);
+        capture.speak(1);
+        await tester.pump();
+        expect(noConnectWords, findsNothing);
+        await finger.up();
+        await settle(tester, 4);
+        expect(noConnectWords, findsNothing);
+        expect(find.text('网络不好，未发送'), findsNothing, reason: '还在等');
+        for (var i = 0; i < 7; i++) {
+          await settle(tester, 8);
+        }
+        expect(find.text('网络不好，未发送'), findsOneWidget);
+        expect(find.text('重试'), findsOneWidget);
+        expect(sent, isEmpty);
+        expect(text.text, '');
+        expect(asr.isActive, isFalse);
+        expect(capture.cancelled, isTrue, reason: '麦克风已经关了');
+        // 重试：留着的录音（从按下起 3 块）重新识别
+        await tester.tap(find.text('重试'));
+        await settle(tester, 6);
+        final peer = peers.single;
+        expect(peer.got('stop'), isTrue);
+        expectChunks(peer, 3);
+        peer.finalText(0, '重试出来了。');
+        peer.done('stop');
+        await settle(tester);
+        expect(text.text, '重试出来了。');
+        expect(sent, isEmpty, reason: '重试的结果放进输入框，等用户确认再发');
+        await finishUp(tester);
+      },
+    );
+
+    testWidgets('0.2.6 按着的时候就连不上（飞行模式）：面板不收、麦克风照录到松手，松手后用完整录音给“重试”', (
+      tester,
+    ) async {
+      await open(tester);
+      var calls = 0;
+      AipAsrSession.debugConnector = (url, headers) async {
+        calls++;
+        if (calls == 1) throw const SocketException('网络不通');
+        final peer = _Peer();
+        peers.add(peer);
+        scheduleMicrotask(peer.ready);
+        return peer.socket;
+      };
+      final finger = await tester.startGesture(tester.getCenter(holdLayer));
+      await tester.pump(const Duration(milliseconds: 20));
+      capture.speak(2);
+      await tester.pump(const Duration(milliseconds: 320));
+      await settle(tester, 3);
+      // 连不上：面板还在，还是录音的样子，麦克风没关
+      expect(panel, findsOneWidget);
+      expect(find.text('松开 发送'), findsOneWidget);
+      expect(noConnectWords, findsNothing);
+      expect(find.text('网络不好，未发送'), findsNothing);
+      expect(capture.cancelled, isFalse);
+      capture.speak(2);
+      await settle(tester, 2);
+      expect(panel, findsOneWidget);
+      await finger.up();
+      await settle(tester, 4);
+      expect(panel, findsNothing);
+      expect(find.text('网络不好，未发送'), findsOneWidget);
+      expect(find.text('重试'), findsOneWidget);
+      expect(capture.cancelled, isTrue, reason: '松手后才关麦克风');
+      expect(sent, isEmpty);
+      await settle(tester, 4); // 提示条滑出来再点
+      await tester.tap(find.text('重试'));
+      await settle(tester, 6);
+      final peer = peers.single;
+      expect(peer.got('stop'), isTrue);
+      expectChunks(peer, 4);
+      peer.finalText(0, '找回来了。');
+      peer.done('stop');
+      await settle(tester);
+      expect(text.text, '找回来了。');
+      expect(sent, isEmpty);
+      await finishUp(tester);
+    });
+
+    testWidgets('0.2.6 按着的时候连不上，上滑取消：整段丢掉，不提示、不给重试', (tester) async {
+      await open(tester);
+      AipAsrSession.debugConnector = (url, headers) async {
+        throw const SocketException('网络不通');
+      };
+      final finger = await tester.startGesture(tester.getCenter(holdLayer));
+      await tester.pump(const Duration(milliseconds: 20));
+      capture.speak(2);
+      await tester.pump(const Duration(milliseconds: 320));
+      await settle(tester, 3);
+      expect(panel, findsOneWidget);
+      await finger.moveBy(const Offset(0, -130));
+      await tester.pump();
+      await finger.up();
+      await settle(tester, 3);
+      expect(capture.cancelled, isTrue);
+      expect(find.text('网络不好，未发送'), findsNothing);
+      expect(find.text('重试'), findsNothing);
+      expect(peers, isEmpty);
+      await finishUp(tester);
+    });
+
+    testWidgets('0.2.6 按住时输入栏被移除（换页等）：麦克风照样关掉，不会漏麦', (tester) async {
+      await open(tester);
+      AipAsrSession.debugConnector = (url, headers) async {
+        throw const SocketException('网络不通');
+      };
+      final finger = await tester.startGesture(tester.getCenter(holdLayer));
+      await tester.pump(const Duration(milliseconds: 20));
+      capture.speak(2);
+      await tester.pump(const Duration(milliseconds: 320));
+      await settle(tester, 3);
+      expect(panel, findsOneWidget);
+      expect(capture.open, 1, reason: '按着的时候麦克风开着');
+      // 输入栏被销毁：多选临时移除、换页、路由替换等
+      await tester.pumpWidget(const SizedBox.shrink());
+      await settle(tester, 3);
+      expect(capture.open, 0, reason: '输入栏没了也要关麦');
+      expect(capture.cancelled, isTrue);
+      expect(capture.disposed, isTrue);
+      await finger.cancel();
+      await finishUp(tester);
+    });
+
+    testWidgets('0.2.6 重试进行中退到后台：重试停掉，不在后台继续上传', (tester) async {
+      await open(tester);
+      AipAsrSession.debugConnector = (url, headers) async {
+        throw const SocketException('网络不通');
+      };
+      final finger = await tester.startGesture(tester.getCenter(holdLayer));
+      await tester.pump(const Duration(milliseconds: 20));
+      capture.speak(2);
+      await tester.pump(const Duration(milliseconds: 320));
+      await settle(tester, 3);
+      capture.speak(2);
+      await settle(tester, 2);
+      await finger.up();
+      await settle(tester, 4);
+      expect(find.text('重试'), findsOneWidget);
+      await settle(tester, 4); // 提示条滑出来再点
+      // 点重试：这次连接挂住，重试一直在等
+      final hung = <Completer<WebSocket>>[];
+      AipAsrSession.debugConnector = (url, headers) {
+        final c = Completer<WebSocket>();
+        hung.add(c);
+        return c.future;
+      };
+      await tester.tap(find.text('重试'));
+      await settle(tester, 4);
+      expect(hung, hasLength(1));
+      // 退到后台
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await settle(tester, 2);
+      // 连接后来才建立：重试已经取消，一连上就关掉，一块录音都不送
+      final peer = _Peer();
+      peers.add(peer);
+      scheduleMicrotask(peer.ready);
+      hung.single.complete(peer.socket);
+      await settle(tester, 4);
+      expect(peer.closedByApp, isTrue, reason: '重试取消后连上即关');
+      expect(peer.frames, isEmpty, reason: '不在后台继续上传录音');
+      expect(text.text, isEmpty);
+      expect(find.text('已识别，确认后发送'), findsNothing);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await settle(tester);
+      await finishUp(tester);
+    });
+
+    testWidgets('0.2.6 重试进行中点一下空输入框（想打字）：不会悄悄取消重试，识别结果照样进输入框', (
+      tester,
+    ) async {
+      await open(tester);
+      AipAsrSession.debugConnector = (url, headers) async {
+        throw const SocketException('网络不通');
+      };
+      final finger = await tester.startGesture(tester.getCenter(holdLayer));
+      await tester.pump(const Duration(milliseconds: 20));
+      capture.speak(2);
+      await tester.pump(const Duration(milliseconds: 320));
+      await settle(tester, 3);
+      capture.speak(2);
+      await settle(tester, 2);
+      await finger.up();
+      await settle(tester, 4);
+      expect(find.text('重试'), findsOneWidget);
+      await settle(tester, 4);
+      // 点重试：这次连接挂住，重试在等
+      final hung = <Completer<WebSocket>>[];
+      AipAsrSession.debugConnector = (url, headers) {
+        final c = Completer<WebSocket>();
+        hung.add(c);
+        return c.future;
+      };
+      await tester.tap(find.text('重试'));
+      await settle(tester, 4);
+      expect(hung, hasLength(1));
+      // 点一下空输入框想接着打字
+      await tester.tap(holdLayer);
+      await settle(tester, 3);
+      // 连接建立：重试没有被取消，照常把录音送完，结果进输入框
+      final peer = _Peer();
+      peers.add(peer);
+      scheduleMicrotask(peer.ready);
+      hung.single.complete(peer.socket);
+      await settle(tester, 6);
+      expect(peer.closedByApp, isFalse, reason: '重试没有被取消');
+      expect(peer.got('stop'), isTrue);
+      expectChunks(peer, 4);
+      peer.finalText(0, '打字的。');
+      peer.done('stop');
+      await settle(tester);
+      expect(text.text, '打字的。');
+      await finishUp(tester);
+    });
+
+    testWidgets('0.2.6 重试又失败：网络又断时还能再点“重试”；别的原因如实显示，录音也留着', (tester) async {
+      await open(tester);
+      final hung = <Completer<WebSocket>>[];
+      hangFirstConnect(hung);
+      final finger = await tester.startGesture(tester.getCenter(holdLayer));
+      await tester.pump(const Duration(milliseconds: 20));
+      capture.speak(2);
+      await tester.pump(const Duration(milliseconds: 320));
+      await settle(tester, 4);
+      await finger.up();
+      await settle(tester, 4);
+      for (var i = 0; i < 7; i++) {
+        await settle(tester, 8);
+      }
+      expect(find.text('网络不好，未发送'), findsOneWidget);
+      // 第一次重试：中转说今天的时长用完了 → 如实显示，录音还在
+      defaultConnector();
+      onConnect = (p) => p.error('daily_quota');
+      await tester.tap(find.text('重试'));
+      await settle(tester, 6);
+      expect(find.textContaining('今天的语音输入时长已经用完'), findsOneWidget);
+      expect(find.text('重试'), findsOneWidget);
+      // 第二次重试：网络又断了 → 还是“网络不好”，还能再试
+      AipAsrSession.debugConnector = (url, headers) async {
+        throw const SocketException('网络又不通');
+      };
+      await tester.tap(find.text('重试'));
+      await settle(tester, 6);
+      expect(find.text('网络不好，未发送'), findsOneWidget);
+      expect(find.text('重试'), findsOneWidget);
+      // 第三次重试：通了
+      onConnect = (p) => p.ready();
+      AipAsrSession.debugConnector = (url, headers) async {
+        final peer = _Peer();
+        peers.add(peer);
+        scheduleMicrotask(peer.ready);
+        return peer.socket;
+      };
+      await tester.tap(find.text('重试'));
+      await settle(tester, 6);
+      final peer = peers.last;
+      expectChunks(peer, 2);
+      peer.finalText(0, '第三次。');
+      peer.done('stop');
+      await settle(tester);
+      expect(text.text, '第三次。');
+      expect(find.text('已识别，确认后发送'), findsOneWidget);
+      await finishUp(tester);
+    });
+
+    testWidgets('0.2.6 重试进行中又开始按住说话：重试被取消（不抢密钥），新的按住照常', (tester) async {
+      await open(tester);
+      final hung = <Completer<WebSocket>>[];
+      hangFirstConnect(hung);
+      final finger = await tester.startGesture(tester.getCenter(holdLayer));
+      await tester.pump(const Duration(milliseconds: 20));
+      capture.speak(2);
+      await tester.pump(const Duration(milliseconds: 320));
+      await settle(tester, 4);
+      await finger.up();
+      await settle(tester, 4);
+      for (var i = 0; i < 7; i++) {
+        await settle(tester, 8);
+      }
+      expect(find.text('重试'), findsOneWidget);
+      // 点重试：这次连接挂住，重试一直在等
+      AipAsrSession.debugConnector = (url, headers) {
+        final c = Completer<WebSocket>();
+        hung.add(c);
+        return c.future;
+      };
+      await tester.tap(find.text('重试'));
+      await settle(tester, 4);
+      expect(hung, hasLength(2));
+      // 马上按住说下一句
+      onConnect = (p) => p.ready();
+      defaultConnector();
+      final second = await tester.startGesture(tester.getCenter(holdLayer));
+      await tester.pump(const Duration(milliseconds: 20));
+      capture.speak(1);
+      await tester.pump(const Duration(milliseconds: 320));
+      await settle(tester, 4);
+      final peer = peers.single;
+      peer.ready();
+      await settle(tester, 4);
+      expect(asr.isListening, isTrue);
+      expect(panel, findsOneWidget);
+      await second.up();
+      await settle(tester, 4);
+      expect(peer.got('stop'), isTrue);
+      peer.finalText(0, '下一句。');
+      peer.done('stop');
+      await settle(tester);
+      expect(sent.map((s) => s.text), ['下一句。']);
+      expect(text.text, isEmpty, reason: '发出去了，输入框清空');
+      await finishUp(tester);
+    });
+
+    testWidgets('0.2.6 快速连按两下麦克风：第一路的麦克风先关好，第二路才开，不会两路同时录', (tester) async {
+      await open(tester);
+      // 第一路关得慢一点：还没关好就马上又按下麦克风
+      capture.cancelDelay = const Duration(milliseconds: 50);
+      final first = await tester.startGesture(tester.getCenter(mic));
+      await tester.pump(const Duration(milliseconds: 30));
+      expect(capture.starts, 1, reason: '按下就开始提前录');
+      await first.up();
+      final second = await tester.startGesture(tester.getCenter(mic));
+      await tester.pump(const Duration(milliseconds: 80));
+      await settle(tester, 2);
+      expect(capture.events.take(3), ['start', 'cancel', 'start'], reason: '先关好第一路，才开第二路');
+      expect(capture.maxOpen, 1, reason: '任何时候都只有一路在录');
+      expect(capture.starts, 2, reason: '提前录的一路 + 点麦克风这次开的一路，没有第三路');
+      await second.up();
+      await settle(tester, 2);
+      expect(capture.starts, 2, reason: '第二下松开不会再开一路');
+      unawaited(asr.cancel());
+      await settle(tester, 3);
+      expect(capture.open, 0, reason: '都关好了');
+      await finishUp(tester);
+    });
+
+    testWidgets('0.2.5 最后没有文字：提示没识别到、这次没发，并带“重试”', (tester) async {
+      await open(tester);
+      final (finger, peer) = await holdInput(tester);
+      capture.speak(2);
+      await settle(tester, 2);
+      await finger.up();
+      await settle(tester, 4);
+      peer.done('stop');
+      await settle(tester);
+      expect(find.text('没有识别到内容，这次没有发送'), findsOneWidget);
+      expect(find.text('重试'), findsOneWidget);
+      expect(sent, isEmpty);
+      await finishUp(tester);
+    });
+
+    testWidgets('0.2.5 第一次按住（按下时还没权限、按住时才授权）：授权后也是先开始录再连，连上前说的不丢', (
+      tester,
+    ) async {
+      await open(tester);
+      var asked = 0;
+      debugAipMicrophonePermission = () async =>
+          ++asked == 1 ? PermissionStatus.denied : PermissionStatus.granted;
+      onConnect = (_) {};
+      final finger = await tester.startGesture(tester.getCenter(holdLayer));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(capture.started, isFalse, reason: '按下时还没权限，不提前录');
+      await tester.pump(const Duration(milliseconds: 240));
+      await tester.pump(const Duration(milliseconds: 20));
+      expect(asked, 2);
+      expect(capture.started, isTrue, reason: '授权后马上开始录，不等连上');
+      expect(asr.isListening, isFalse);
+      expect(find.text('松开 发送'), findsOneWidget);
+      capture.speak(2);
+      await settle(tester, 3);
+      final peer = peers.single;
+      peer.ready();
+      await settle(tester, 3);
+      capture.speak(1);
+      peer.partial(0, '第一次');
+      await settle(tester, 2);
+      await finger.up();
+      await settle(tester, 4);
+      expectChunks(peer, 3);
+      peer.finalText(0, '第一次。');
+      peer.done('stop');
+      await settle(tester);
+      expect(sent.map((s) => s.text), ['第一次。']);
+      await finishUp(tester);
+    });
+
+    testWidgets('0.2.5 还没给过录音权限：按下不提前录（第一次按住时照旧先问权限）', (tester) async {
+      await open(tester);
+      debugAipMicrophonePermission = () async => PermissionStatus.denied;
+      final finger = await tester.startGesture(tester.getCenter(holdLayer));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(capture.started, isFalse);
+      await finger.up();
+      await settle(tester, 2);
+      expect(capture.started, isFalse);
+      expect(peers, isEmpty);
       await finishUp(tester);
     });
 
@@ -696,7 +1350,7 @@ void main() {
           expect(find.text('松开 取消'), findsOneWidget);
         }
         await finger.up();
-        await settle(tester, 2);
+        await settle(tester, 4); // 松手后多录 250 毫秒（尾音）
         if (!cancelIt) {
           peer.finalText(0, '麦克风。');
           peer.done('stop');
@@ -727,7 +1381,9 @@ void main() {
     testWidgets('读屏打开时：不加按住说话这一层（用麦克风按钮）', (tester) async {
       tester.platformDispatcher.accessibilityFeaturesTestValue =
           const FakeAccessibilityFeatures(accessibleNavigation: true);
-      addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+      addTearDown(
+        tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+      );
       await open(tester);
       expect(holdLayer, findsNothing);
       expect(mic, findsOneWidget);
@@ -827,7 +1483,9 @@ void main() {
       expect(find.textContaining('语音识别失败'), findsNothing);
       expect(find.textContaining('服务端原文'), findsNothing);
       expect(recording, findsNothing);
-      expect(capture.started, isFalse);
+      // 按下麦克风时提前开的那路录音（0.2.5）已经关掉，一个字节都没发
+      expect(capture.cancelled, isTrue);
+      expect(peers.last.frames, isEmpty);
       expect(text.text, '原来的字');
       expect(mic, findsOneWidget, reason: '余额不足不会把麦克风按钮收起来');
       await finishUp(tester);

@@ -1,11 +1,13 @@
-// AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-17. See MODIFICATIONS.md.
+// AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-20. See MODIFICATIONS.md.
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../../../aip/aip_config.dart';
 import '../../../aip/aip_provider_sync.dart';
+import '../../../aip/aip_session.dart';
 import '../../../aip/aip_update.dart';
 import '../../../aip/pages/aip_about_page.dart';
 import '../../../aip/pages/aip_account_card.dart';
+import '../../../aip/pages/aip_group_section.dart';
 import '../../../aip/pages/aip_update_ui.dart';
 import '../../../aip/pages/aip_voice_section.dart';
 import '../../../shared/widgets/snackbar.dart';
@@ -127,6 +129,21 @@ class SettingsPage extends StatelessWidget {
         children: [
           header('账号', first: true),
           const AipAccountCard(),
+
+          // AI Pilot：自己切换分组（Claude、GPT 各自选）；用 API 密钥登录时没有
+          ListenableBuilder(
+            listenable: AipSession.instance,
+            builder: (context, _) {
+              if (AipSession.instance.keyMode) return const SizedBox.shrink();
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  header('分组'),
+                  const AipGroupSection(),
+                ],
+              );
+            },
+          ),
 
           const SizedBox(height: 12),
           header(l10n.settingsPageGeneralSection),

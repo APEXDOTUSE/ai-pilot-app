@@ -39,6 +39,18 @@ class FakeGateway {
   /// 密钥 → 网关拒绝的原因代码（INSUFFICIENT_BALANCE、USER_INACTIVE）。
   final Map<String, String> keyRejects = {};
 
+  /// 模拟平台不允许修改密钥分组（PUT /keys/{id} 一律 400）。
+  bool rejectKeyUpdate = false;
+
+  /// 模拟平台删除密钥失败（DELETE /keys/{id} 一律 500）。
+  bool rejectKeyDelete = false;
+
+  /// 模拟平台不允许新建密钥（POST /keys 一律 500）。
+  bool rejectKeyCreate = false;
+
+  /// 模拟平台取分组清单失败（GET /groups/available 一律 500）。
+  bool rejectGroupList = false;
+
   // ---- 余额用量 ----
   double balance = 12.5;
   Map<String, dynamic> stats = {
@@ -223,7 +235,10 @@ class FakeGateway {
       return _err(401, 'token expired', reason: 'TOKEN_EXPIRED');
     }
 
-    if (p == '/groups/available' && req.method == 'GET') return _ok(groups);
+    if (p == '/groups/available' && req.method == 'GET') {
+      if (rejectGroupList) return _err(500, 'internal error');
+      return _ok(groups);
+    }
     if (p == '/user/profile' && req.method == 'GET') {
       return _ok({
         'id': userId,
@@ -243,6 +258,7 @@ class FakeGateway {
       return _ok({'items': items, 'total': items.length});
     }
     if (p == '/keys' && req.method == 'POST') {
+      if (rejectKeyCreate) return _err(500, 'internal error');
       final name = (body['name'] ?? '').toString();
       if (name.isEmpty || utf8.encode(name).length > 100) {
         return _err(400, 'invalid name');
@@ -257,8 +273,17 @@ class FakeGateway {
       final id = int.parse(m.group(1)!);
       final row = keys.where((k) => k['id'] == id).firstOrNull;
       if (row == null) return _err(404, 'not found');
+      if (rejectKeyUpdate) return _err(400, 'group change not allowed');
       if (body['group_id'] != null) row['group_id'] = body['group_id'];
       return _ok(row);
+    }
+    if (m != null && req.method == 'DELETE') {
+      final id = int.parse(m.group(1)!);
+      if (rejectKeyDelete) return _err(500, 'internal error');
+      final before = keys.length;
+      keys.removeWhere((k) => k['id'] == id);
+      if (keys.length == before) return _err(404, 'not found');
+      return _ok({'message': 'deleted'});
     }
     return _err(404, 'not found');
   }

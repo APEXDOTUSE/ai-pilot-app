@@ -216,6 +216,10 @@ class AipAsrAudioCapture implements AsrAudioCapture {
   /// 这一次录音是不是让组件去切蓝牙通道了（给测试和自检看）。
   bool usedBluetooth = false;
 
+  /// AI Pilot（0.2.5）：只用手机麦克风（按住说话时手机就在手里、离嘴近；切蓝牙通道要等
+  /// 0.5～2.5 秒，录音组件等通道切好才开始录，这段话会丢）。
+  bool phoneMicOnly = false;
+
   @override
   Future<bool> hasPermission() {
     _ensureNotDisposed();
@@ -230,7 +234,7 @@ class AipAsrAudioCapture implements AsrAudioCapture {
       throw ArgumentError.value(sampleRate, 'sampleRate', 'Must be positive');
     }
     var bluetooth = false;
-    if (_enabled()) {
+    if (_enabled() && !phoneMicOnly) {
       try {
         bluetooth = await platform.headsetConnected();
       } catch (_) {

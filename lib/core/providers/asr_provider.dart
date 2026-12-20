@@ -1,4 +1,4 @@
-// AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-17. See MODIFICATIONS.md.
+// AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-20. See MODIFICATIONS.md.
 import 'dart:async';
 import 'dart:typed_data';
 
@@ -160,16 +160,105 @@ class AsrProvider extends ChangeNotifier {
     return true;
   }
 
+  /// AI Pilot（0.2.5）：新建一个录音（按住说话时手指一按下就先开始录，见 AsrPrecapture）。
+  AsrAudioCapture newAudioCapture() => _audioCaptureFactory();
+
+  /// AI Pilot（0.2.5）：把一段录好的音频（16 位单声道 PCM，采样率同 [sampleRateFor]）再识别一次
+  /// ——按住说话没识别出来时的“重试”。不占用、不影响当前的录音会话。
+  ///
+  /// 发送节奏不能超过中转的限制（送到的音频不能比墙上时间多出约 10 秒，否则回
+  /// audio_faster_than_realtime）：最多比实时快 [burst]（默认 8 秒），之后按实时速度送。
+  /// 送完等最后的结果，返回全部文字。[cancel] 一取消就停（中转那边也关掉）。
+  Future<String> recognizeRecording(
+    AsrServiceOptions options,
+    Uint8List pcm, {
+    AsrRecordingRetry? cancel,
+    Duration burst = const Duration(seconds: 8),
+  }) async {
+    _ensureNotDisposed();
+    final cloud = await _cloudSessionStarter(options);
+    if (cancel != null) {
+      cancel._attach(cloud);
+      if (cancel.cancelled) {
+        try {
+          await cloud.cancel();
+        } catch (_) {}
+        return '';
+      }
+    }
+    // 控速从连接建立之后算起（中转也是收到 start 之后才开始计时）：连接再慢，
+    // 手机上算出的“已经过去的时间”也不会比中转那边多，8 秒突发不会被用掉
+    final watch = Stopwatch()..start();
+    try {
+      final frameBytes = _sampleRateOf(options) * 2 ~/ 5; // 200 毫秒
+      final frameMs = frameBytes * 1000 ~/ (_sampleRateOf(options) * 2);
+      final burstMs = burst.inMilliseconds;
+      var sentMs = 0;
+      for (var offset = 0; offset < pcm.length; offset += frameBytes) {
+        if (cancel?.cancelled == true) {
+          await cloud.cancel();
+          return '';
+        }
+        // 中转已经回错了（比如超额度）：不用再把剩下的送完
+        if (cloud is AipAsrSession && cloud.error != null) throw cloud.error!;
+        final end = offset + frameBytes < pcm.length
+            ? offset + frameBytes
+            : pcm.length;
+        await cloud.addPcm16(Uint8List.sublistView(pcm, offset, end));
+        sentMs += frameMs;
+        // 送到的音频最多比已经过去的时间多 [burstMs]
+        final elapsed = watch.elapsedMilliseconds;
+        final ahead = sentMs - elapsed - burstMs;
+        if (ahead > 0) {
+          await Future<void>.delayed(Duration(milliseconds: ahead));
+        }
+      }
+      if (cancel?.cancelled == true) {
+        await cloud.cancel();
+        return '';
+      }
+      return (await cloud.finish()).trim();
+    } catch (_) {
+      try {
+        await cloud.cancel();
+      } catch (_) {}
+      rethrow;
+    }
+  }
+
+  /// [options] 要录的采样率（提前开始录时要和之后 [start] 用的一样）。
+  static int sampleRateFor(AsrServiceOptions? options) =>
+      _sampleRateOf(options);
+
   /// Starts a session. A null [options] records without recognition; such a
   /// session can only end through [finishAudio].
-  Future<void> start(AsrServiceOptions? options) async {
+  ///
+  /// AI Pilot（0.2.5）：[capture] 是已经在录的录音（按住说话从按下就开始录、存在本机的那段）；
+  /// 给了就用它，不再新开。连接还没好之前录到的音频都在它里面，不会丢。
+  Future<void> start(
+    AsrServiceOptions? options, {
+    AsrAudioCapture? capture,
+  }) async {
     _ensureNotDisposed();
-    if (isActive) throw StateError('An ASR session is already active.');
+    if (isActive) {
+      if (capture != null) unawaited(_cancelStaleCapture(capture));
+      throw StateError('An ASR session is already active.');
+    }
+    final injectedCapture = capture;
+    if (injectedCapture != null && options is SystemAsrOptions) {
+      // 系统识别自己录音，用不上提前录的这段：丢掉
+      unawaited(_cancelStaleCapture(injectedCapture));
+    }
     if (options != null && !options.isConfigured) {
+      if (injectedCapture != null) {
+        unawaited(_cancelStaleCapture(injectedCapture));
+      }
       throw StateError('${options.name} is not configured.');
     }
 
     final session = _AsrSession(++_generation, options);
+    // 注入的录音从这一刻就归 session 管：下面任何一步提前返回 / 抛错都会把它关掉
+    session.capture = injectedCapture;
     _session = session;
     // A failed session may still be cleaning up; it no longer owns the state.
     _ending = null;
@@ -239,7 +328,7 @@ class AsrProvider extends ChangeNotifier {
         return;
       }
 
-      final capture = _audioCaptureFactory();
+      final capture = injectedCapture ?? _audioCaptureFactory();
       session.capture = capture;
       final hasPermission = await capture.hasPermission();
       if (!_isCurrent(session)) return;
@@ -677,5 +766,25 @@ final class _AsrSession {
       const Duration(seconds: 2),
       onTimeout: () {},
     );
+  }
+}
+
+/// AI Pilot（0.2.6）：一次“重试”的取消开关。[cancel] 之后正在送的那段音频立刻停下、中转那边关掉。
+class AsrRecordingRetry {
+  bool _cancelled = false;
+  CloudAsrSession? _cloud;
+
+  bool get cancelled => _cancelled;
+
+  void _attach(CloudAsrSession cloud) {
+    _cloud = cloud;
+    if (_cancelled) unawaited(cloud.cancel().catchError((Object _) {}));
+  }
+
+  void cancel() {
+    _cancelled = true;
+    final cloud = _cloud;
+    _cloud = null;
+    if (cloud != null) unawaited(cloud.cancel().catchError((Object _) {}));
   }
 }

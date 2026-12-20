@@ -50,7 +50,7 @@ class _AipVoiceSectionState extends State<AipVoiceSection> {
               contentPadding: const EdgeInsets.symmetric(horizontal: 14),
               title: const Text('检查语音服务', style: TextStyle(fontSize: 15)),
               subtitle: Text(
-                _checking ? '正在连接…' : _status ?? '仅检查连接和使用资格，不录音',
+                _checking ? '正在检查…' : _status ?? '仅检查连接和使用资格，不录音',
                 style: TextStyle(fontSize: 12, height: 1.4, color: muted),
               ),
               trailing: _checking
@@ -72,7 +72,7 @@ class _AipVoiceSectionState extends State<AipVoiceSection> {
                 style: TextStyle(fontSize: 15),
               ),
               subtitle: Text(
-                '用麦克风按钮说话时，如果连着带麦克风的蓝牙耳机，就用耳机的麦克风录，说完马上恢复。'
+                '点麦克风说话时，如果连着带麦克风的蓝牙耳机，就用耳机的麦克风录，说完马上恢复。'
                 '没连耳机、或者切不过去时，用手机自己的麦克风。',
                 style: TextStyle(fontSize: 12, height: 1.4, color: muted),
               ),

@@ -1,4 +1,4 @@
-// AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-17. See MODIFICATIONS.md.
+// AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-20. See MODIFICATIONS.md.
 import '../../../shared/utils/attachment_read_labels.dart';
 import '../../../core/models/image_edit_document.dart';
 import '../../chat/pages/image_viewer_page.dart';
@@ -34,7 +34,8 @@ import 'package:image_picker/image_picker.dart';
 import '../../../utils/file_import_helper.dart';
 import '../../../utils/image_compressor.dart';
 import '../../../utils/upload_dedupe.dart';
-import 'package:flutter/gestures.dart' show LongPressGestureRecognizer, TapGestureRecognizer;
+import 'package:flutter/gestures.dart'
+    show LongPressGestureRecognizer, TapGestureRecognizer;
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import '../../../shared/responsive/breakpoints.dart';
@@ -65,6 +66,7 @@ import '../../../aip/aip_asr.dart';
 import '../../../aip/aip_bt_mic.dart';
 import '../../../aip/aip_config.dart';
 import '../../../aip/aip_image_limit.dart';
+import '../../../aip/aip_precapture.dart';
 import '../../../shared/widgets/snackbar.dart';
 import '../../../utils/app_directories.dart';
 import '../../../utils/platform_utils.dart';
@@ -999,6 +1001,288 @@ class _ChatInputBarState extends State<ChatInputBar>
     _holdLongEnough = false;
     _holdTimer?.cancel();
     _holdTimer = Timer(holdMinDuration, () => _holdLongEnough = true);
+    _maybePrecapture(event.pointer);
+  }
+
+  // AI Pilot（0.2.5）：手指一按下就开始录（微信的做法），录到的先存在本机（[AsrPrecapture]）。
+  // 只是点了一下 / 滑走了 / 取消：整段丢掉，不上传；确认按住：交给识别，从按下那一刻起的话都在。
+  Future<AsrPrecapture?>? _precapture;
+  // 最近一次丢掉的那段：麦克风真正关好（点麦克风开始录之前等它关好，免得两路录音同时开）
+  Future<void> _precaptureClosing = Future<void>.value();
+  int? _precapturePointer;
+  int _precaptureSerial = 0;
+  Timer? _precaptureExpiry;
+  // 这次录音是从按下就开始录的那段（连上之前面板照常显示“松开 发送”和波形）
+  AsrPrecapture? _voiceEarly;
+  // 这次录音的 asr.start（松手时还没连上就等它）
+  Future<void>? _voiceStarting;
+  // 按住说话时连不上（飞行模式等）：手指还按着，本机继续录，松手后再给“重试”
+  bool _holdNetFailed = false;
+  // 这台手机给过录音权限（安卓上收回权限会重启 App，所以这次运行里一直有效）
+  static bool _micGranted = false;
+
+  /// 按下后这么久还没确认是按住：提前录的那段丢掉（兜底；正常松手 / 滑走时已经丢了）。
+  static const Duration precaptureExpiry = Duration(milliseconds: 1200);
+
+  /// 松手后再录这么久再结束（最后一个字的尾音）。
+  static const Duration holdTail = Duration(milliseconds: 250);
+
+  void _maybePrecapture(int pointer) {
+    // 这里只是手指刚碰到输入框 / 麦克风（可能只是点一下想打字）：不取消进行中的“重试”。
+    // 确认要开始新的一次语音输入时（[_startVoiceInput]）才让重试让路。
+    _discardPrecapture();
+    if (!AipFeatures.voiceInput || AipFeatures.voice) return;
+    final asr = widget.asrProvider;
+    if (asr == null || asr.isActive || _ownsVoiceSession) return;
+    if (_composerLocked || widget.loading) return;
+    final AsrServiceOptions? selected;
+    try {
+      selected = context.read<SettingsProvider>().selectedAsrService;
+    } catch (_) {
+      return;
+    }
+    if (selected is! AipAsrOptions || !asr.canUse(selected)) return;
+    if (!AipAsrSession.hasCredential()) return;
+    final serial = ++_precaptureSerial;
+    _precapturePointer = pointer;
+    _precapture = _openPrecapture(asr, selected, serial);
+    _precaptureExpiry = Timer(precaptureExpiry, () {
+      if (serial == _precaptureSerial && _voiceHoldY == null) {
+        _discardPrecapture();
+      }
+    });
+  }
+
+  Future<AsrPrecapture?> _openPrecapture(
+    AsrProvider asr,
+    AipAsrOptions options,
+    int serial,
+  ) async {
+    // 上一路（刚丢掉的）先关好再开新的，免得两路录音同时开
+    await _precaptureClosing.timeout(
+      const Duration(seconds: 1),
+      onTimeout: () {},
+    );
+    if (!mounted || serial != _precaptureSerial) return null;
+    // 等的时候已经开了一次语音输入（比如刚点了麦克风）：不再另开一路录
+    if (asr.isActive || _ownsVoiceSession) return null;
+    // 只在已经给过录音权限时提前录：这里不弹权限对话框（第一次按住时照旧先问权限）
+    if (!_micGranted || debugAipMicrophonePermission != null) {
+      try {
+        final checker = debugAipMicrophonePermission;
+        final status = checker != null
+            ? await checker()
+            : await Permission.microphone.status;
+        if (!status.isGranted) return null;
+        if (checker == null) _micGranted = true;
+      } catch (_) {
+        return null;
+      }
+      if (!mounted || serial != _precaptureSerial) return null;
+      if (asr.isActive || _ownsVoiceSession) return null;
+    }
+    return _newPrecapture(asr, options);
+  }
+
+  AsrPrecapture _newPrecapture(AsrProvider asr, AipAsrOptions options) {
+    final capture = asr.newAudioCapture();
+    // 按住说话时手机就在手里：用手机麦克风，不等蓝牙耳机的通话通道（要等 0.5～2.5 秒）
+    if (capture is AipAsrAudioCapture) capture.phoneMicOnly = true;
+    return AsrPrecapture(
+      capture,
+      sampleRate: AsrProvider.sampleRateFor(options),
+      // 识别没成功时可以“重试”（只在内存里，用户取消 / 点一下时一起丢）
+      keepForRetry: true,
+    );
+  }
+
+  /// 这次录音结束了：麦克风关掉，留着重试的那份也清掉（要给重试的地方先 takeRecording 拿走）。
+  void _dropVoiceEarly() {
+    final early = _voiceEarly;
+    _voiceEarly = null;
+    if (early != null) {
+      early.keepAliveOnCancel = false;
+      unawaited(early.discard());
+    }
+  }
+
+  // ---- 没识别出来时的“重试”：用留着的那段录音再识别一次，文字放进输入框（不自动发送） ----
+  Uint8List? _retryAudio;
+  Timer? _retryExpiry;
+  int _retrySerial = 0;
+  AsrRecordingRetry? _retryToken;
+  bool _retryRunning = false;
+
+  /// 网络不好等原因没识别出文字时给用户的提示。
+  static const String holdNetworkFailed = '网络不好，未发送';
+
+  /// 重试的录音在内存里留这么久（和提示条显示时间一样）。
+  static const Duration retryKeep = Duration(seconds: 10);
+
+  /// 识别出错的原因是不是网络（连不上、超时、断线）。
+  static bool _isNetworkFailure(Object? error) =>
+      error is AipAsrException &&
+      const {
+        'network',
+        'timeout',
+        'disconnected',
+        'start_timeout',
+      }.contains(error.code);
+
+  void _clearRetry() {
+    _retryExpiry?.cancel();
+    _retryExpiry = null;
+    _retryAudio = null;
+  }
+
+  /// 不要重试了：进行中的也停掉（中转那边关连接），留着的录音清掉。
+  void _cancelRetry() {
+    _clearRetry();
+    _retrySerial++;
+    _retryRunning = false;
+    final token = _retryToken;
+    _retryToken = null;
+    token?.cancel();
+  }
+
+  /// 说明这次为什么没发；有录音留着就带一个“重试”（[retryKeep] 内有效，只在内存里）。
+  void _offerRetry(Uint8List? audio, String message) {
+    _clearRetry();
+    if (!mounted) return;
+    // 这次已经说明过了：开始失败的兜底提示不再重复弹
+    _lastReportedVoiceError = message;
+    if (audio == null || audio.isEmpty) {
+      _holdNotice(message);
+      return;
+    }
+    _retryAudio = audio;
+    _retryExpiry = Timer(retryKeep, _clearRetry);
+    showAppSnackBar(
+      context,
+      message: message,
+      type: NotificationType.warning,
+      duration: retryKeep,
+      actionLabel: '重试',
+      onAction: () => unawaited(_retryRecognition()),
+    );
+  }
+
+  Future<void> _retryRecognition() async {
+    final audio = _retryAudio;
+    final asr = widget.asrProvider;
+    _clearRetry();
+    if (audio == null || asr == null || !mounted || _retryRunning) return;
+    final AsrServiceOptions? options;
+    try {
+      options = context.read<SettingsProvider>().selectedAsrService;
+    } catch (_) {
+      return;
+    }
+    if (options is! AipAsrOptions) return;
+    final serial = ++_retrySerial;
+    final token = AsrRecordingRetry();
+    _retryToken = token;
+    _retryRunning = true;
+    showAppSnackBar(
+      context,
+      message: '正在重新识别…',
+      type: NotificationType.info,
+      duration: const Duration(seconds: 2),
+    );
+    var text = '';
+    Object? failure;
+    for (var attempt = 1; ; attempt++) {
+      failure = null;
+      try {
+        text = await asr.recognizeRecording(options, audio, cancel: token);
+      } catch (error) {
+        failure = error;
+      }
+      // 上一次语音输入还没结束（中转每把密钥只让同时 1 路）：等一会儿自动再试一次
+      if (failure is AipAsrException &&
+          failure.code == 'already_active' &&
+          attempt == 1 &&
+          !token.cancelled &&
+          mounted &&
+          serial == _retrySerial) {
+        await Future<void>.delayed(const Duration(milliseconds: 1500));
+        if (!mounted || serial != _retrySerial || token.cancelled) break;
+        continue;
+      }
+      break;
+    }
+    if (serial == _retrySerial) {
+      _retryRunning = false;
+      _retryToken = null;
+    }
+    // 被取消（开始了新的按住 / 换了对话 / 销毁）：结果不要了
+    if (!mounted || serial != _retrySerial || token.cancelled) return;
+    if (failure != null) {
+      if (_isNetworkFailure(failure) ||
+          (failure is AipAsrException && failure.code == 'already_active')) {
+        // 网络又断了 / 还占着：录音留着，还能再点“重试”
+        _offerRetry(audio, holdNetworkFailed);
+      } else {
+        // 别的原因如实显示（额度、频率、密钥……），录音也留着
+        _offerRetry(
+          audio,
+          failure is AipAsrException ? failure.message : '重试失败，未发送',
+        );
+      }
+      return;
+    }
+    if (text.isEmpty) {
+      _offerRetry(audio, '还是没识别出文字，未发送');
+      return;
+    }
+    if (_ownsVoiceSession || asr.isActive) {
+      // 正在用语音输入（正常走不到：开始新的按住时会取消重试）：不冲掉这次会话
+      _offerRetry(audio, '已识别，等这次说完再试');
+      return;
+    }
+    final joined = _joinVoiceText(_controller.text, text);
+    _controller.value = TextEditingValue(
+      text: joined,
+      selection: TextSelection.collapsed(offset: joined.length),
+    );
+    setState(() {});
+    _ensureCaretVisible();
+    showAppSnackBar(
+      context,
+      message: '已识别，确认后发送',
+      type: NotificationType.info,
+      duration: const Duration(seconds: 3),
+    );
+  }
+
+  /// 提前录的那段不要了：麦克风关掉，存着的音频丢掉。
+  void _discardPrecapture() {
+    _precaptureExpiry?.cancel();
+    _precaptureExpiry = null;
+    final pending = _precapture;
+    _precapture = null;
+    _precapturePointer = null;
+    _precaptureSerial++;
+    if (pending == null) return;
+    final closing = pending
+        .then((early) => early?.discard())
+        .catchError((Object _) {});
+    _precaptureClosing = closing;
+    unawaited(closing);
+  }
+
+  /// 确认按住了：把 [pointer] 这根手指按下时开始录的那段拿走（交给识别）。
+  Future<AsrPrecapture?>? _takePrecapture(int pointer) {
+    final pending = _precapture;
+    if (pending == null || _precapturePointer != pointer) {
+      _discardPrecapture();
+      return null;
+    }
+    _precaptureExpiry?.cancel();
+    _precaptureExpiry = null;
+    _precapture = null;
+    _precapturePointer = null;
+    return pending.catchError((Object _) => null);
   }
 
   /// 松手时最后一句还没定稿：最多再等这么久，等不到就发已经有的文字。
@@ -1790,6 +2074,11 @@ class _ChatInputBarState extends State<ChatInputBar>
       }
       // AI Pilot：只在真的退到后台（paused）时停掉语音输入并提示；inactive 只是暂时失去焦点
       //（下拉通知栏、权限对话框、来电提示条），那时候不打断。
+      if (state == AppLifecycleState.paused) {
+        // 退到后台：进行中的“重试”也停掉（不在后台继续上传录音），提前录的那段丢掉
+        _cancelRetry();
+        _discardPrecapture();
+      }
       if (_ownsVoiceSession &&
           (AipFeatures.voice || state == AppLifecycleState.paused)) {
         final hadSession = !AipFeatures.voice;
@@ -1822,6 +2111,9 @@ class _ChatInputBarState extends State<ChatInputBar>
     final asr = widget.asrProvider;
     asr?.removeListener(_handleAsrChanged);
     widget.focusNode?.removeListener(_onHoldFocusChanged);
+    // 按住说话时 keepAliveOnCancel 开着：识别那边取消只放手、不关麦，这里得自己关
+    //（输入栏被移除 / 换页时没人再能关它）
+    _dropVoiceEarly();
     if (_ownsVoiceSession && asr != null) unawaited(asr.cancel());
     for (final timer in _repeatTimers.values) {
       try {
@@ -1845,6 +2137,8 @@ class _ChatInputBarState extends State<ChatInputBar>
     }
     _voiceLevelsVersion.dispose();
     _holdTimer?.cancel();
+    _discardPrecapture();
+    _cancelRetry();
     _hideHoldPanel();
     _holdUi.dispose();
     super.dispose();
@@ -1889,6 +2183,7 @@ class _ChatInputBarState extends State<ChatInputBar>
         if (original != null) _controller.value = original;
         _voiceBaseValue = null;
         _ownsVoiceSession = false;
+        _dropVoiceEarly();
         _finishingVoice = false;
         _voiceLevels.clear();
       }
@@ -2061,9 +2356,7 @@ class _ChatInputBarState extends State<ChatInputBar>
   _HoldZone _zoneFor(Offset global) {
     final startY = _voiceHoldY;
     final startX = _voiceHoldX;
-    if (startY == null ||
-        startX == null ||
-        startY - global.dy < holdZoneLift) {
+    if (startY == null || startX == null || startY - global.dy < holdZoneLift) {
       return _HoldZone.none;
     }
     final width = MediaQuery.sizeOf(context).width;
@@ -2137,10 +2430,11 @@ class _ChatInputBarState extends State<ChatInputBar>
     if (event.pointer != _voicePress) return;
     _voicePress = null;
     if (_voiceHoldY == null) {
-      // 只是点了一下（没按到开始录音）：计时作废
+      // 只是点了一下（没按到开始录音）：计时作废，提前录的那段整段丢掉（不上传）
       _holdTimer?.cancel();
       _holdTimer = null;
       _holdLongEnough = false;
+      _discardPrecapture();
       return;
     }
     final zone = event is PointerCancelEvent
@@ -2150,10 +2444,29 @@ class _ChatInputBarState extends State<ChatInputBar>
     _holdLongEnough = false;
     _endHoldUi();
     if (_finishingVoice) return;
+    if (_holdNetFailed) {
+      // 按着的时候就连不上（飞行模式等）：本机录到松手 + 尾音，再用完整录音给“重试”
+      if (zone == _HoldZone.cancel) {
+        unawaited(_cancelVoiceInput());
+        return;
+      }
+      if (!longEnough) {
+        unawaited(_cancelVoiceInput());
+        showAppSnackBar(
+          context,
+          message: '说话时间太短',
+          type: NotificationType.warning,
+          duration: const Duration(seconds: 2),
+        );
+        return;
+      }
+      unawaited(_finishHoldOffline());
+      return;
+    }
     if (!_ownsVoiceSession) {
       // 按着的时候识别已经被结束了（服务那边停了、额度 / 时长到了）：说清楚为什么没发
       if (zone != _HoldZone.cancel && _controller.text.trim().isNotEmpty) {
-        _holdNotice('识别已经结束了，文字留在输入框里，这次没有发送');
+        _holdNotice('识别已结束，文字留在输入框，未发送');
       }
       return;
     }
@@ -2171,19 +2484,91 @@ class _ChatInputBarState extends State<ChatInputBar>
       );
       return;
     }
-    if (widget.asrProvider?.isListening != true) {
-      // 还没连上就松手了：什么都没录到
+    if (widget.asrProvider?.isListening != true && _voiceEarly == null) {
+      // 还没连上就松手了，而且是连上才开始录的：什么都没录到
       unawaited(_cancelVoiceInput());
       _reportNoSpeech();
       return;
     }
     unawaited(
-      _finishVoiceInput(
+      _finishHold(
         sendAfter: zone == _HoldZone.none,
-        finalWait: holdFinalWait,
         editAfter: zone == _HoldZone.toText,
       ),
     );
+  }
+
+  /// 按住说话松手（发送 / 转文字）：再录 [holdTail]（尾音），还没连上就等连上
+  /// （这段时间说的话都在本机存着），然后结束，最多再等 [holdFinalWait] 拿最后一句。
+  Future<void> _finishHold({
+    required bool sendAfter,
+    required bool editAfter,
+  }) async {
+    final serial = _voiceSessionSerial;
+    bool gone() =>
+        !mounted || serial != _voiceSessionSerial || !_ownsVoiceSession;
+    // 这段时间按钮都不能点（和“正在结束”一样）
+    _finishingVoice = true;
+    setState(() {});
+    await Future<void>.delayed(holdTail);
+    final early = _voiceEarly;
+    if (early != null) {
+      // 松手 + 尾音：麦克风就停，之后不再录；只等连接、把已录的送完
+      early.keepAliveOnCancel = false;
+      await early.endInput();
+    }
+    final starting = _voiceStarting;
+    if (!gone() && starting != null) {
+      await starting
+          .timeout(const Duration(seconds: 4), onTimeout: () {})
+          .catchError((Object _) {});
+    }
+    if (gone()) return;
+    _finishingVoice = false;
+    final asr = widget.asrProvider;
+    if (asr?.isListening != true) {
+      if (asr != null && !asr.isActive) {
+        // 识别自己结束了（服务那边停了）：和平常一样处理（文字留着、给提示）
+        _handleAsrChanged();
+      } else {
+        // 一直没连上：这次不发，录音留着给“重试”
+        final audio = _voiceEarly?.takeRecording();
+        unawaited(_cancelVoiceInput());
+        _offerRetry(audio, holdNetworkFailed);
+      }
+      return;
+    }
+    await _finishVoiceInput(
+      sendAfter: sendAfter,
+      finalWait: holdFinalWait,
+      editAfter: editAfter,
+    );
+  }
+
+  /// 按着的时候连不上：松手 + 尾音后停麦克风，用完整录音给“重试”。
+  Future<void> _finishHoldOffline() async {
+    final serial = _voiceSessionSerial;
+    bool gone() =>
+        !mounted || serial != _voiceSessionSerial || !_ownsVoiceSession;
+    _finishingVoice = true;
+    setState(() {});
+    await Future<void>.delayed(holdTail);
+    final early = _voiceEarly;
+    if (early != null) {
+      early.keepAliveOnCancel = false;
+      await early.endInput();
+    }
+    if (gone()) return;
+    _finishingVoice = false;
+    _holdNetFailed = false;
+    final audio = early?.takeRecording();
+    _stopVoiceLevelSampling();
+    _voiceBaseValue = null;
+    _ownsVoiceSession = false;
+    _dropVoiceEarly();
+    _voiceLevels.clear();
+    setState(() {});
+    _offerRetry(audio, holdNetworkFailed);
   }
 
   void _showHoldPanel() {
@@ -2199,7 +2584,6 @@ class _ChatInputBarState extends State<ChatInputBar>
             zone: _holdZone,
             startY: _voiceHoldY,
             startX: _voiceHoldX,
-            connecting: asr?.isListening != true,
             transcript: asr?.transcript ?? '',
             levels: _voiceLevels,
             levelsVersion: _voiceLevelsVersion,
@@ -2310,6 +2694,46 @@ class _ChatInputBarState extends State<ChatInputBar>
   }
 
   Future<void> _startVoiceInput({int? heldPointer}) async {
+    // 开始新的一次语音输入：进行中的重试让路（每把密钥只让同时 1 路）
+    _cancelRetry();
+    // 按住：拿走这根手指按下时就开始录的那段；点麦克风：不用提前录的（已经在松手时丢了）
+    final pending = heldPointer == null ? null : _takePrecapture(heldPointer);
+    if (heldPointer == null) {
+      _discardPrecapture();
+      // 按下麦克风时提前开的那路录音先关好，再开这次的
+      await _precaptureClosing.timeout(
+        const Duration(seconds: 1),
+        onTimeout: () {},
+      );
+      if (!mounted) return;
+    }
+    var early = pending == null ? null : await pending;
+    if (!mounted) {
+      if (early != null) unawaited(early.discard());
+      return;
+    }
+    if (early != null && !await early.ready) {
+      // 麦克风没开起来（被别的 App / 通话占用）：不用它，按平常的办法重新开
+      unawaited(early.discard());
+      early = null;
+    }
+    var handedOff = false;
+    try {
+      await _startVoiceInputWith(
+        heldPointer: heldPointer,
+        early: early,
+        onHandOff: () => handedOff = true,
+      );
+    } finally {
+      if (!handedOff && early != null) unawaited(early.discard());
+    }
+  }
+
+  Future<void> _startVoiceInputWith({
+    int? heldPointer,
+    AsrPrecapture? early,
+    required void Function() onHandOff,
+  }) async {
     final asr = widget.asrProvider;
     final settings = context.read<SettingsProvider>();
     final selected = settings.selectedAsrService;
@@ -2341,9 +2765,19 @@ class _ChatInputBarState extends State<ChatInputBar>
 
     // AI Pilot：第一次点麦克风时才申请录音权限。先把权限问完再开始——系统的权限对话框弹出来时
     // 应用会短暂失去焦点，放在开始之后问的话，这次录音会被当成“切到后台”而取消。
-    if (recognizer is AipAsrOptions && !await _ensureMicrophonePermission()) {
+    // （按下时已经开始录了 = 已经有权限，不用再问）
+    if (recognizer is AipAsrOptions &&
+        early == null &&
+        !await _ensureMicrophonePermission()) {
       return;
     }
+    final usable =
+        early != null &&
+            !early.discarded &&
+            !early.failed &&
+            recognizer is AipAsrOptions
+        ? early
+        : null;
     if (!mounted || _ownsVoiceSession || asr.isActive) return;
     // A permission dialog may outlive the press that opened it.
     if (heldPointer != null && heldPointer != _voicePress) return;
@@ -2356,11 +2790,30 @@ class _ChatInputBarState extends State<ChatInputBar>
     _voiceCanSaveAudio = canSaveAudio;
     _lastReportedVoiceError = null;
     _voiceLevels.clear();
+    // 按住说话：一律先开始录（按下时没能提前录的，比如刚授权，就在这里开始），连接在后台进行
+    final holdCapture =
+        usable ??
+        (heldPointer != null && recognizer is AipAsrOptions
+            ? _newPrecapture(asr, recognizer)
+            : null);
+    if (holdCapture != null && heldPointer != null) {
+      // 手指还按着的时候识别那边出错了（比如飞行模式连不上）：只放手，麦克风照录到松手
+      holdCapture.keepAliveOnCancel = true;
+    }
+    _holdNetFailed = false;
+    _voiceEarly = holdCapture;
     setState(() {});
     widget.focusNode?.unfocus();
 
     try {
-      await asr.start(recognizer);
+      if (holdCapture != null) {
+        // 已经在录：连上之前波形也照常动
+        _startVoiceLevelSampling();
+        onHandOff();
+      }
+      final starting = asr.start(recognizer, capture: holdCapture);
+      _voiceStarting = starting;
+      await starting;
       if (mounted && serial == _voiceSessionSerial && asr.isListening) {
         _startVoiceLevelSampling();
       }
@@ -2368,6 +2821,8 @@ class _ChatInputBarState extends State<ChatInputBar>
       // A failed start can throw after its cleanup, when the user may already
       // be recording again; only this attempt's own state may be undone.
       if (!mounted || serial != _voiceSessionSerial) return;
+      // 按着的时候就连不上（飞行模式等）：识别那边已经报了错，本机照录到松手（见 _handleAsrChanged）
+      if (_holdNetFailed) return;
       _stopVoiceLevelSampling();
       // Provider failures normally arrive through its listener first. This is
       // the fallback for errors raised before the provider can publish state.
@@ -2376,6 +2831,7 @@ class _ChatInputBarState extends State<ChatInputBar>
         if (original != null) _controller.value = original;
         _voiceBaseValue = null;
         _ownsVoiceSession = false;
+        _dropVoiceEarly();
         _finishingVoice = false;
         _voiceLevels.clear();
         setState(() {});
@@ -2400,7 +2856,10 @@ class _ChatInputBarState extends State<ChatInputBar>
       // 查不了权限（非手机平台等）：交给录音组件自己判断
       return true;
     }
-    if (status.isGranted) return true;
+    if (status.isGranted) {
+      if (checker == null) _micGranted = true;
+      return true;
+    }
     if (!mounted) return false;
     showAppSnackBar(
       context,
@@ -2422,16 +2881,47 @@ class _ChatInputBarState extends State<ChatInputBar>
     final asr = widget.asrProvider;
     if (asr == null) return;
 
+    if (_holdNetFailed) {
+      // 按着的时候就连不上：本机照录、面板不收，等松手再处理
+      if (asr.error != null && asr.error!.trim().isNotEmpty) {
+        scheduleMicrotask(asr.clearError);
+      }
+      return;
+    }
     _applyVoiceTranscript(asr.transcript);
     final error = asr.error;
     if (error != null && error.trim().isNotEmpty) {
+      final errorObject = asr.errorObject ?? error;
+      final early = _voiceEarly;
+      if (_isNetworkFailure(errorObject) &&
+          asr.transcript.trim().isEmpty &&
+          _voiceHoldY != null &&
+          early != null &&
+          !early.discarded) {
+        _holdNetFailed = true;
+        _voiceStarting = null;
+        scheduleMicrotask(asr.clearError);
+        setState(() {});
+        return;
+      }
+      // 按住说话因为网络没识别出文字：录音留给“重试”
+      final retryAudio =
+          _isNetworkFailure(errorObject) && asr.transcript.trim().isEmpty
+          ? early?.takeRecording()
+          : null;
+      if (_voiceHoldY != null) _endHoldUi();
       _stopVoiceLevelSampling();
       _voiceBaseValue = null;
       _ownsVoiceSession = false;
+      _dropVoiceEarly();
       _finishingVoice = false;
       _voiceLevels.clear();
       // AI Pilot：我们自己的错误带着完整的中文说明，原样显示；已经识别的文字留在输入框里
-      _reportVoiceFailure(asr.errorObject ?? error);
+      if (retryAudio != null && retryAudio.isNotEmpty) {
+        _offerRetry(retryAudio, holdNetworkFailed);
+      } else {
+        _reportVoiceFailure(errorObject);
+      }
       scheduleMicrotask(asr.clearError);
     } else if (!asr.isActive && !_finishingVoice) {
       // Some system recognizers publish a final result and stop on their own.
@@ -2439,6 +2929,7 @@ class _ChatInputBarState extends State<ChatInputBar>
       final detectedSpeech = asr.transcript.trim().isNotEmpty;
       _voiceBaseValue = null;
       _ownsVoiceSession = false;
+      _dropVoiceEarly();
       _voiceLevels.clear();
       // AI Pilot：服务端自动结束（时长到、额度用完、太久没声音）——文字留着，提示一句
       final notice = asr.takeNotice();
@@ -2462,8 +2953,17 @@ class _ChatInputBarState extends State<ChatInputBar>
     _voiceLevelTimer = Timer.periodic(const Duration(milliseconds: 60), (_) {
       if (!mounted || !_ownsVoiceSession || _finishingVoice) return;
       final asr = widget.asrProvider;
-      if (asr?.isListening != true) return;
-      final level = asr!.soundLevel.clamp(0.0, 1.0).toDouble();
+      final early = _voiceEarly;
+      final double raw;
+      if (asr?.isListening == true) {
+        raw = asr!.soundLevel;
+      } else if (early != null && !early.discarded) {
+        // 还在连 / 连不上但本机照录：波形用按下就开始录的那段的音量
+        raw = early.level;
+      } else {
+        return;
+      }
+      final level = raw.clamp(0.0, 1.0).toDouble();
       final previous = _voiceLevels.isEmpty ? 0.03 : _voiceLevels.last;
       _voiceLevels.add(previous + (level - previous) * 0.55);
       if (_voiceLevels.length > _maxVoiceLevels) _voiceLevels.removeAt(0);
@@ -2508,6 +3008,9 @@ class _ChatInputBarState extends State<ChatInputBar>
   /// restore, clear). The replacement owns the draft now, so nothing from the
   /// recording — text, audio, or a send — may reach it.
   void _abandonVoiceSession() {
+    _discardPrecapture();
+    _cancelRetry();
+    _holdNetFailed = false;
     _voicePress = null;
     _voiceHoldY = null;
     _voiceHoldX = null;
@@ -2520,6 +3023,7 @@ class _ChatInputBarState extends State<ChatInputBar>
     _stopVoiceLevelSampling();
     _voiceBaseValue = null;
     _ownsVoiceSession = false;
+    _dropVoiceEarly();
     _finishingVoice = false;
     _savingVoiceAudio = false;
     _voiceLevels.clear();
@@ -2530,6 +3034,7 @@ class _ChatInputBarState extends State<ChatInputBar>
   }
 
   Future<void> _cancelVoiceInput() async {
+    _holdNetFailed = false;
     if (!_ownsVoiceSession) return;
     _voiceSessionSerial++;
     _stopVoiceLevelSampling();
@@ -2537,6 +3042,7 @@ class _ChatInputBarState extends State<ChatInputBar>
     final original = _voiceBaseValue;
     _voiceBaseValue = null;
     _ownsVoiceSession = false;
+    _dropVoiceEarly();
     _finishingVoice = false;
     _voiceLevels.clear();
     if (original != null) _controller.value = original;
@@ -2566,13 +3072,14 @@ class _ChatInputBarState extends State<ChatInputBar>
 
     try {
       final String transcript;
+      final early = _voiceEarly;
+      var timedOut = false;
       if (finalWait == null) {
         transcript = await asr.finish();
       } else {
         // 按住说话：松手后最后一句可能还没定稿，最多等 [finalWait]；
         // 等不到就用已经出来的文字，这次识别放掉（不让它晚到的结果再改输入框）。
         final pending = asr.finish();
-        var timedOut = false;
         transcript = await pending.timeout(
           finalWait,
           onTimeout: () {
@@ -2588,22 +3095,30 @@ class _ChatInputBarState extends State<ChatInputBar>
       if (superseded()) return;
       _applyVoiceTranscript(transcript);
       final detectedSpeech = transcript.trim().isNotEmpty;
+      // 按住说话没识别出文字：录音先拿出来留给“重试”（下面结束时会把它清掉）
+      final retryAudio = finalWait != null && !detectedSpeech
+          ? early?.takeRecording()
+          : null;
       _voiceBaseValue = null;
       _ownsVoiceSession = false;
+      _dropVoiceEarly();
       _finishingVoice = false;
       _voiceLevels.clear();
       setState(() {});
       _ensureCaretVisible();
       if (!detectedSpeech) {
         if (finalWait != null) {
-          // 按住说话：说清楚这次为什么没发
-          _holdNotice('没有识别到内容，这次没有发送');
+          // 按住说话：说清楚这次为什么没发；等不到结果多半是网络不好
+          _offerRetry(
+            retryAudio,
+            timedOut ? holdNetworkFailed : '没有识别到内容，这次没有发送',
+          );
         } else {
           _reportNoSpeech();
         }
       } else if (sendAfter && _controller.text.trim().isNotEmpty) {
         if (finalWait != null && _hasUnreadyAttachments) {
-          _holdNotice('附件还在处理，文字留在输入框里，处理好后再点发送');
+          _holdNotice('附件处理中，文字留在输入框，未发送');
         } else if (finalWait != null && (_composerLocked || _isSubmitting)) {
           _holdNotice('文字留在输入框里，这次没有发送');
         } else {
@@ -2623,6 +3138,7 @@ class _ChatInputBarState extends State<ChatInputBar>
       if (_ownsVoiceSession) {
         _voiceBaseValue = null;
         _ownsVoiceSession = false;
+        _dropVoiceEarly();
         _voiceLevels.clear();
         setState(() {});
       }
@@ -2651,6 +3167,7 @@ class _ChatInputBarState extends State<ChatInputBar>
     void endSession() {
       _voiceBaseValue = null;
       _ownsVoiceSession = false;
+      _dropVoiceEarly();
       _finishingVoice = false;
       _savingVoiceAudio = false;
       _voiceLevels.clear();
@@ -2796,17 +3313,15 @@ class _ChatInputBarState extends State<ChatInputBar>
         widget.asrProvider?.isListening == true && !_finishingVoice;
     if (_voiceHoldY != null && !_finishingVoice) {
       final cancel = _holdZone == _HoldZone.cancel;
-      final color = cancel ? theme.colorScheme.error : theme.colorScheme.primary;
+      final color = cancel
+          ? theme.colorScheme.error
+          : theme.colorScheme.primary;
       return SizedBox(
         key: const ValueKey('aip-voice-hold'),
         height: 32,
         child: Row(
           children: [
-            Icon(
-              cancel ? Lucide.X : Lucide.Mic,
-              size: 20,
-              color: color,
-            ),
+            Icon(cancel ? Lucide.X : Lucide.Mic, size: 20, color: color),
             const SizedBox(width: 10),
             Expanded(
               child: ValueListenableBuilder<int>(
@@ -2816,14 +3331,11 @@ class _ChatInputBarState extends State<ChatInputBar>
               ),
             ),
             const SizedBox(width: 10),
-            Text(
-              switch (_holdZone) {
-                _HoldZone.cancel => '松开取消',
-                _HoldZone.toText => '松开转文字',
-                _HoldZone.none => canFinish ? '松开发送 · 上滑取消' : '正在连接…',
-              },
-              style: TextStyle(fontSize: 13, color: color),
-            ),
+            Text(switch (_holdZone) {
+              _HoldZone.cancel => '松开取消',
+              _HoldZone.toText => '松开转文字',
+              _HoldZone.none => '松开发送 · 上滑取消',
+            }, style: TextStyle(fontSize: 13, color: color)),
           ],
         ),
       );
@@ -6398,7 +6910,6 @@ class _HoldToTalkPanel extends StatelessWidget {
     required this.zone,
     required this.startY,
     required this.startX,
-    required this.connecting,
     required this.transcript,
     required this.levels,
     required this.levelsVersion,
@@ -6407,7 +6918,6 @@ class _HoldToTalkPanel extends StatelessWidget {
   final _HoldZone zone;
   final double? startY;
   final double? startX;
-  final bool connecting;
   final String transcript;
   final List<double> levels;
   final ValueListenable<int> levelsVersion;
@@ -6432,7 +6942,7 @@ class _HoldToTalkPanel extends StatelessWidget {
     final label = switch (zone) {
       _HoldZone.cancel => '松开 取消',
       _HoldZone.toText => '松开 转文字（不发送）',
-      _HoldZone.none => connecting ? '正在连接…' : '松开 发送',
+      _HoldZone.none => '松开 发送',
     };
     return Material(
       type: MaterialType.transparency,
@@ -6463,15 +6973,11 @@ class _HoldToTalkPanel extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     ConstrainedBox(
-                      constraints: BoxConstraints(
-                        maxHeight: size.height * .28,
-                      ),
+                      constraints: BoxConstraints(maxHeight: size.height * .28),
                       child: SingleChildScrollView(
                         reverse: true,
                         child: Text(
-                          text.isEmpty
-                              ? (connecting ? '正在连接…' : '请说话…')
-                              : text,
+                          text.isEmpty ? '请说话…' : text,
                           key: const ValueKey('aip-hold-text'),
                           style: TextStyle(
                             fontSize: 18,

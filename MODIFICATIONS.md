@@ -8,8 +8,8 @@ This repository contains the source of the **AI Pilot Android app**, a modified 
 this file states which files were modified and when.
 
 - 上游基线 / Upstream base: Kelivo commit `fe41aaf5fd54e17a6c1727ba65f3dbeb803daac2` (2026-11-22, after v1.3.7+89)
-- 修改时间 / Modification period: 2026-11-25 – 2026-12-17
-- 对应版本 / Corresponds to: AI Pilot Android 0.2.4 (pubspec `0.2.4+17`, arm64 versionCode 2017)
+- 修改时间 / Modification period: 2026-11-25 – 2026-12-20
+- 对应版本 / Corresponds to: AI Pilot Android 0.2.6 (pubspec `0.2.6+20`, versionCode 2020)
 - 修改方 / Modified by: AI Pilot (claude-gpt.cc)
 
 被修改的上游源码文件，第一行（XML 文件在声明之后）都加了一行注释说明“此文件由 Kelivo 修改而来”；
@@ -23,7 +23,7 @@ the lists below are authoritative.
 
 ## 主要改动 / Summary of changes
 
-- 新增 `lib/aip/`：登录（平台账号 / API 密钥）、网关接口、余额和用量、网络白名单、语音输入、对比回答、应用更新、关于页等；
+- 新增 `lib/aip/`：登录（平台账号 / API 密钥）、网关接口、余额和用量、网络白名单、语音输入、对比回答、应用更新、关于页、分组切换等；
   `test/aip/` 是对应测试，`tool/aip/` 是图标和文案脚本。
 - 服务商固定为 claude-gpt.cc 网关（Claude 走 Anthropic 原生格式，GPT 走 OpenAI 兼容格式），去掉其他服务商入口。
 - 去掉对上游作者和第三方服务器的连接（更新检查、内置服务商、内置搜索、模型资料联网更新、在线字体等），去掉 `mobile_scanner` 依赖。
@@ -32,7 +32,7 @@ the lists below are authoritative.
 - `android/gradle.properties` 关闭 Dart AOT 编译的 LICM 优化（规避 Dart 3.12–3.13 的一个崩溃，见 `docs/aot-null-load-crash.md`）。
 
 English: adds `lib/aip/` (sign-in, gateway API, usage, network allow-list, voice input, answer
-comparison, in-app update, about page); locks providers to the claude-gpt.cc gateway; removes
+comparison, in-app update, about page, group switching); locks providers to the claude-gpt.cc gateway; removes
 connections to upstream and third-party servers; hides several features behind `AipFeatures`;
 renames the app, package and icons; disables the LICM compiler pass to work around a Dart AOT crash.
 
@@ -47,7 +47,7 @@ renames the app, package and icons; disables the LICM compiler pass to work arou
 Internal notes and design documents, upstream `.github/` and an upstream build report are not
 included; none of them is needed to build the app.
 
-## 新增文件 / Added files (95)
+## 新增文件 / Added files (100)
 
 - `android/app/src/main/kotlin/cc/claudegpt/aipilot/AipUpdateInstaller.kt`
 - `android/app/src/main/kotlin/cc/claudegpt/aipilot/KelivoApplication.kt`
@@ -74,6 +74,7 @@ included; none of them is needed to build the app.
 - `lib/aip/aip_model_categories.dart`
 - `lib/aip/aip_network_guard.dart`
 - `lib/aip/aip_pinned_models.dart`
+- `lib/aip/aip_precapture.dart`
 - `lib/aip/aip_provider_sync.dart`
 - `lib/aip/aip_secure_store.dart`
 - `lib/aip/aip_selftest.dart`
@@ -93,6 +94,7 @@ included; none of them is needed to build the app.
 - `lib/aip/pages/aip_account_card.dart`
 - `lib/aip/pages/aip_compare_entry.dart`
 - `lib/aip/pages/aip_compare_ui.dart`
+- `lib/aip/pages/aip_group_section.dart`
 - `lib/aip/pages/aip_image_request.dart`
 - `lib/aip/pages/aip_login_page.dart`
 - `lib/aip/pages/aip_model_picker.dart`
@@ -105,6 +107,7 @@ included; none of them is needed to build the app.
 - `test/aip/aip_background_test.dart`
 - `test/aip/aip_bt_mic_test.dart`
 - `test/aip/aip_camera_test.dart`
+- `test/aip/aip_claude_headers_test.dart`
 - `test/aip/aip_compare_delete_ui_test.dart`
 - `test/aip/aip_compare_engine_test.dart`
 - `test/aip/aip_compare_flow_test.dart`
@@ -112,6 +115,7 @@ included; none of them is needed to build the app.
 - `test/aip/aip_compare_ui_test.dart`
 - `test/aip/aip_conversation_extras_race_test.dart`
 - `test/aip/aip_end_to_end_capture_test.dart`
+- `test/aip/aip_group_section_test.dart`
 - `test/aip/aip_hold_test.dart`
 - `test/aip/aip_image_entries_test.dart`
 - `test/aip/aip_image_viewer_test.dart`
@@ -124,6 +128,7 @@ included; none of them is needed to build the app.
 - `test/aip/aip_multi_image_test.dart`
 - `test/aip/aip_network_guard_test.dart`
 - `test/aip/aip_pinned_models_test.dart`
+- `test/aip/aip_precapture_test.dart`
 - `test/aip/aip_provider_lock_test.dart`
 - `test/aip/aip_reasoning_default_test.dart`
 - `test/aip/aip_session_test.dart`

@@ -337,6 +337,65 @@ void main() {
     expect(now, session.keyFor(AipApp.claude));
   });
 
+  test('0.2.6 切换分组走了“新建密钥+删旧”：设置里的密钥马上换成新的，不用重启', () async {
+    gw.groups.add({
+      'id': 3,
+      'name': 'Claude-2',
+      'platform': 'anthropic',
+      'status': 'active',
+    });
+    final session = AipSession(
+      store: MemoryAipSecureStore(),
+      api: GatewayApi(client: gw.client()),
+      deviceModel: () async => 'Pixel 9',
+    );
+    await session.login(gw.email, gw.password);
+    AipSession.instance = session;
+    final settings = await newSettings(await createBusinessTestHarness());
+    await AipProviderSync.refresh(settings);
+    final oldKey = settings.getProviderConfig('Claude').apiKey;
+    expect(oldKey, session.keyFor(AipApp.claude));
+    // 平台不允许改密钥的分组 → 只能新建一把再删旧的
+    gw.rejectKeyUpdate = true;
+    final target = (await session.loadGroups())![AipApp.claude]!.options
+        .firstWhere((g) => g.id == 3);
+
+    await session.setGroup(AipApp.claude, target);
+
+    final newKey = session.keyFor(AipApp.claude);
+    expect(newKey, isNot(oldKey));
+    expect(settings.getProviderConfig('Claude').apiKey, newKey);
+    expect(settings.getProviderConfig('GPT').apiKey, session.keyFor(AipApp.gpt));
+  });
+
+  test('0.2.6 之前没有 GPT 密钥，切换分组新建一把：设置里也马上有了', () async {
+    gw.groups.removeWhere((g) => g['platform'] == 'openai');
+    final session = AipSession(
+      store: MemoryAipSecureStore(),
+      api: GatewayApi(client: gw.client()),
+      deviceModel: () async => 'Pixel 9',
+    );
+    await session.login(gw.email, gw.password);
+    AipSession.instance = session;
+    final settings = await newSettings(await createBusinessTestHarness());
+    await AipProviderSync.refresh(settings);
+    expect(settings.getProviderConfig('GPT').apiKey, isEmpty);
+    gw.groups.add({
+      'id': 4,
+      'name': 'GPT-2',
+      'platform': 'openai',
+      'status': 'active',
+    });
+    final target = (await session.loadGroups())![AipApp.gpt]!.options
+        .firstWhere((g) => g.id == 4);
+
+    await session.setGroup(AipApp.gpt, target);
+
+    expect(session.keyFor(AipApp.gpt), isNotEmpty);
+    expect(settings.getProviderConfig('GPT').apiKey, session.keyFor(AipApp.gpt));
+    expect(settings.getProviderConfig('GPT').enabled, isTrue);
+  });
+
   test('默认界面语言是简体中文', () async {
     await keySession();
     final settings = await newSettings(await createBusinessTestHarness());

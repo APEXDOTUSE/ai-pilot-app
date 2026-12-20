@@ -12,6 +12,7 @@ import 'package:flutter/foundation.dart';
 import 'aip_config.dart';
 import 'aip_diag.dart';
 import 'aip_error_sink.dart';
+import 'aip_provider_sync.dart';
 import 'aip_secure_store.dart';
 import 'gateway_api.dart';
 
@@ -47,14 +48,19 @@ class AipSessionData {
     this.refreshToken = '',
     Map<AipApp, String>? keys,
     Map<AipApp, int>? keyIds,
+    Map<AipApp, int>? groupIds,
   }) : keys = keys ?? <AipApp, String>{},
-       keyIds = keyIds ?? <AipApp, int>{};
+       keyIds = keyIds ?? <AipApp, int>{},
+       groupIds = groupIds ?? <AipApp, int>{};
 
   final AipLoginMode mode;
   GatewayUser? user;
   String refreshToken;
   final Map<AipApp, String> keys;
   final Map<AipApp, int> keyIds;
+
+  /// 用户自己选的分组（0.2.6 起）；没选过的不在表里，按默认规则选。
+  final Map<AipApp, int> groupIds;
 
   Map<String, dynamic> toJson() => {
     'v': 1,
@@ -63,6 +69,7 @@ class AipSessionData {
     'refresh': refreshToken,
     'keys': {for (final e in keys.entries) e.key.name: e.value},
     'keyIds': {for (final e in keyIds.entries) e.key.name: e.value},
+    'groupIds': {for (final e in groupIds.entries) e.key.name: e.value},
   };
 
   static AipSessionData? fromJson(Object? raw) {
@@ -71,11 +78,15 @@ class AipSessionData {
     if (mode.isEmpty) return null;
     final keys = <AipApp, String>{};
     final keyIds = <AipApp, int>{};
+    final groupIds = <AipApp, int>{};
     for (final app in AipApp.values) {
       final k = raw['keys'] is Map ? (raw['keys'] as Map)[app.name] : null;
       if (k is String && k.isNotEmpty) keys[app] = k;
       final id = raw['keyIds'] is Map ? (raw['keyIds'] as Map)[app.name] : null;
       if (id is num) keyIds[app] = id.toInt();
+      final gid =
+          raw['groupIds'] is Map ? (raw['groupIds'] as Map)[app.name] : null;
+      if (gid is num) groupIds[app] = gid.toInt();
     }
     return AipSessionData(
       mode: mode.first,
@@ -85,6 +96,7 @@ class AipSessionData {
       refreshToken: (raw['refresh'] ?? '').toString(),
       keys: keys,
       keyIds: keyIds,
+      groupIds: groupIds,
     );
   }
 }
@@ -128,6 +140,21 @@ GatewayGroup? pickGroup(List<GatewayGroup> groups, AipApp app) {
       ? RegExp('claude', caseSensitive: false)
       : RegExp('gpt|openai|codex', caseSensitive: false);
   return gs.where((g) => hint.hasMatch(g.name)).firstOrNull ?? gs.first;
+}
+
+/// 设置页“分组”一块要显示的内容：这个应用能选的分组，和当前所在的分组。
+class AipGroupView {
+  const AipGroupView({required this.options, this.currentId});
+
+  final List<GatewayGroup> options;
+  final int? currentId;
+
+  GatewayGroup? get current {
+    for (final g in options) {
+      if (g.id == currentId) return g;
+    }
+    return null;
+  }
 }
 
 class AipSession extends ChangeNotifier {
@@ -459,15 +486,22 @@ class AipSession extends ChangeNotifier {
 
     final keys = <AipApp, String>{};
     final ids = <AipApp, int>{};
+    final gids = <AipApp, int>{};
     var newKeys = 0;
     for (final app in AipApp.values) {
-      final group = pickGroup(groups, app);
+      final group = _groupFor(groups, app, d.groupIds[app]);
       if (group == null) continue;
       final name = buildPhoneKeyName(app, model);
       final allowed = eligibleGroups(groups, app).map((g) => g.id).toSet();
+      final savedId = d.keyIds[app];
+      // 正在用的那把先看（用户选过分组后，同名的新旧两把都在时不能挑错）
+      final candidates =
+          existing.where((k) => k.name == name && k.usable).toList()..sort(
+            (a, b) => (a.id == savedId ? 0 : 1) - (b.id == savedId ? 0 : 1),
+          );
       GatewayKey? mine;
-      for (final k in existing) {
-        if (k.name != name || !k.usable) continue;
+      int? pickedGroup;
+      for (final k in candidates) {
         aipDiag('provision:candidate', {
           'app': app.name,
           'keyId': k.id,
@@ -475,37 +509,34 @@ class AipSession extends ChangeNotifier {
         });
         if (!await _keyWorks(k.key)) continue;
         aipDiag('provision:candidate-works', {'keyId': k.id});
-        if (k.groupId != null && allowed.contains(k.groupId)) {
+        if (k.groupId == group.id) {
           mine = k;
+          pickedGroup = group.id;
           break;
         }
-        // 同名密钥在别的分组里：移到可用分组；移不了就新建
+        // 不在选定的分组里：移到选定分组；移不了再看它原来的分组能不能用
         try {
           await call('PUT', '/keys/${k.id}', body: {'group_id': group.id});
           mine = k;
+          pickedGroup = group.id;
           break;
         } on ApiError catch (e) {
           if (e.code == 'NETWORK' || e.code == 'NO_SESSION') rethrow;
         }
+        if (k.groupId != null && allowed.contains(k.groupId)) {
+          mine = k;
+          pickedGroup = k.groupId;
+          break;
+        }
       }
       if (mine == null) {
-        final created = await call(
-          'POST',
-          '/keys',
-          body: {'name': name, 'group_id': group.id},
-        );
-        mine = GatewayKey.fromJson(
-          created is Map
-              ? Map<String, dynamic>.from(created)
-              : <String, dynamic>{},
-        );
-        if (mine.key.isEmpty) {
-          throw ApiError('平台没有返回新建的密钥，请稍后重试。', code: 'BAD_DATA');
-        }
+        mine = await _createKey(app, model, group.id);
+        pickedGroup = group.id;
         newKeys++;
       }
       keys[app] = mine.key;
       ids[app] = mine.id;
+      gids[app] = pickedGroup!;
       aipDiag('provision:picked', {'app': app.name, 'keyId': mine.id});
     }
     if (keys.isEmpty) {
@@ -520,6 +551,140 @@ class AipSession extends ChangeNotifier {
     d.keyIds
       ..clear()
       ..addAll(ids);
+    d.groupIds
+      ..clear()
+      ..addAll(gids);
+  }
+
+  /// 这个应用该用的分组：用户选过、而且还能用就用它，否则按默认规则选。
+  GatewayGroup? _groupFor(List<GatewayGroup> groups, AipApp app, int? savedId) {
+    final gs = eligibleGroups(groups, app);
+    if (gs.isEmpty) return null;
+    if (savedId != null) {
+      for (final g in gs) {
+        if (g.id == savedId) return g;
+      }
+    }
+    return pickGroup(groups, app);
+  }
+
+  Future<GatewayKey> _createKey(AipApp app, String model, int groupId) async {
+    final created = await call(
+      'POST',
+      '/keys',
+      body: {'name': buildPhoneKeyName(app, model), 'group_id': groupId},
+    );
+    final mine = GatewayKey.fromJson(
+      created is Map
+          ? Map<String, dynamic>.from(created)
+          : <String, dynamic>{},
+    );
+    if (mine.key.isEmpty || mine.id == 0) {
+      throw ApiError('平台没有返回新建的密钥，请稍后重试。', code: 'BAD_DATA');
+    }
+    return mine;
+  }
+
+  /// 设置页“分组”要显示的内容：每个应用可选的分组和当前分组。
+  /// 用 API 密钥登录时没有分组可切换，返回 null。
+  Future<Map<AipApp, AipGroupView>?> loadGroups() async {
+    final d = _data;
+    if (d == null || d.mode != AipLoginMode.account) return null;
+    final results = await Future.wait([
+      call('GET', '/groups/available'),
+      call(
+        'GET',
+        '/keys',
+        query: {'page': 1, 'page_size': 500, 'search': 'Pilot'},
+      ),
+    ]);
+    final groups = gatewayItems(results[0]).map(GatewayGroup.fromJson).toList();
+    final keys = gatewayItems(results[1]).map(GatewayKey.fromJson).toList();
+    final out = <AipApp, AipGroupView>{};
+    for (final app in AipApp.values) {
+      final options = eligibleGroups(groups, app);
+      if (options.isEmpty) continue;
+      final id = d.keyIds[app];
+      final key = d.keys[app] ?? '';
+      GatewayKey? mine;
+      for (final k in keys) {
+        if (id != null && k.id == id) {
+          mine = k;
+          break;
+        }
+      }
+      if (mine == null && key.isNotEmpty) {
+        for (final k in keys) {
+          if (k.key == key) {
+            mine = k;
+            break;
+          }
+        }
+      }
+      var currentId = mine?.groupId ?? d.groupIds[app];
+      if (currentId != null && !options.any((g) => g.id == currentId)) {
+        currentId = null;
+      }
+      out[app] = AipGroupView(options: options, currentId: currentId);
+    }
+    return out;
+  }
+
+  /// 切换某个应用的分组（照桌面端 setup.js 的 setGroup）：
+  /// 把专用密钥移到新分组（密钥本身不变）；移不了就新建一把再删旧的。
+  /// 选完马上保存，后续请求用的就是这把密钥，所以立即生效。
+  Future<void> setGroup(AipApp app, GatewayGroup target) async {
+    final d = _data;
+    if (d == null || d.mode != AipLoginMode.account) {
+      throw ApiError('使用 API 密钥登录时无法切换分组。', code: 'KEY_MODE');
+    }
+    final ok =
+        target.active &&
+        (app == AipApp.claude
+            ? target.platform == 'anthropic' && !target.claudeCodeOnly
+            : target.platform == 'openai');
+    if (!ok) {
+      throw ApiError('这个分组不能用于 ${app.label}，请换一个。', code: 'BAD_GROUP');
+    }
+    final model = await _deviceModel();
+    final key = d.keys[app] ?? '';
+    final id = d.keyIds[app];
+    if (key.isNotEmpty && id != null) {
+      var moved = false;
+      try {
+        await call('PUT', '/keys/$id', body: {'group_id': target.id});
+        moved = true;
+      } on ApiError catch (e) {
+        if (e.code == 'NETWORK' || e.code == 'NO_SESSION') rethrow;
+      }
+      if (moved) {
+        d.groupIds[app] = target.id;
+        await _save();
+        notifyListeners();
+        return;
+      }
+      // 移不了：新建一把放到新分组，再删旧的（删不掉就留在平台上，不再使用）
+      final created = await _createKey(app, model, target.id);
+      d.keys[app] = created.key;
+      d.keyIds[app] = created.id;
+      d.groupIds[app] = target.id;
+      await _save();
+      // 密钥换了：设置里记着的 apiKey 也得马上换，不然下一条聊天还带着已删的旧密钥
+      AipProviderSync.settings?.applyAipSession();
+      notifyListeners();
+      try {
+        await call('DELETE', '/keys/$id');
+      } on ApiError catch (_) {}
+      return;
+    }
+    // 这个应用还没有专用密钥：按选定分组新建一把
+    final created = await _createKey(app, model, target.id);
+    d.keys[app] = created.key;
+    d.keyIds[app] = created.id;
+    d.groupIds[app] = target.id;
+    await _save();
+    AipProviderSync.settings?.applyAipSession();
+    notifyListeners();
   }
 
   /// 密钥本身还能不能用。余额不足、账号停用是账号的问题，密钥没坏；
@@ -543,6 +708,9 @@ class AipSession extends ChangeNotifier {
     aipDiag('recheck:start');
     final before = jsonEncode({
       for (final e in d.keys.entries) e.key.name: e.value,
+      'groupIds': {
+        for (final e in d.groupIds.entries) e.key.name: e.value,
+      },
     });
     try {
       await provisionKeys();
@@ -551,6 +719,9 @@ class AipSession extends ChangeNotifier {
     }
     final after = jsonEncode({
       for (final e in d.keys.entries) e.key.name: e.value,
+      'groupIds': {
+        for (final e in d.groupIds.entries) e.key.name: e.value,
+      },
     });
     if (before == after) return false;
     await _save();

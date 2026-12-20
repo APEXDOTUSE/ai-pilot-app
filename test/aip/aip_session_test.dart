@@ -585,6 +585,226 @@ void main() {
       expect(formatTokens(123456), '12.3 万');
     });
   });
+
+  group('切换分组', () {
+    void addClaude2() => gw.groups.add({
+      'id': 3,
+      'name': 'Claude-2',
+      'platform': 'anthropic',
+      'status': 'active',
+    });
+
+    test('可选分组和当前分组：Claude、GPT 各自列，规则同默认选组', () async {
+      addClaude2();
+      gw.groups.add({
+        'id': 4,
+        'name': 'CC 专用',
+        'platform': 'anthropic',
+        'status': 'active',
+        'claude_code_only': true,
+      });
+      gw.groups.add({
+        'id': 5,
+        'name': 'Gemini',
+        'platform': 'gemini',
+        'status': 'active',
+      });
+      gw.groups.add({
+        'id': 6,
+        'name': 'GPT-2',
+        'platform': 'openai',
+        'status': 'active',
+      });
+      final s = newSession();
+      await s.login(gw.email, gw.password);
+
+      final v = (await s.loadGroups())!;
+      expect(v[AipApp.claude]!.options.map((g) => g.id), [1, 3]);
+      expect(v[AipApp.claude]!.current!.name, 'Claude-1');
+      expect(v[AipApp.gpt]!.options.map((g) => g.id), [2, 6]);
+      expect(v[AipApp.gpt]!.current!.name, 'GPT-1');
+    });
+
+    test('切换：移动密钥（密钥不变），保存后重启仍是新分组，核对密钥不会移回去', () async {
+      addClaude2();
+      final s = newSession();
+      await s.login(gw.email, gw.password);
+      final key = s.keyFor(AipApp.claude);
+      final keyId = s.data!.keyIds[AipApp.claude]!;
+      final target = (await s.loadGroups())![AipApp.claude]!.options
+          .firstWhere((g) => g.id == 3);
+
+      await s.setGroup(AipApp.claude, target);
+
+      expect(gw.count('PUT /api/v1/keys/$keyId'), 1);
+      expect(gw.count('POST /api/v1/keys'), 2); // 登录时建的两把，没有新建
+      expect(s.keyFor(AipApp.claude), key);
+      expect(s.data!.keyIds[AipApp.claude], keyId);
+      expect(
+        gw.keys.firstWhere((k) => k['id'] == keyId)['group_id'],
+        3,
+      );
+      expect(s.data!.groupIds[AipApp.claude], 3);
+      // 保存进了安全存储
+      final saved = jsonDecode(store.values[AipSession.storageKey]!) as Map;
+      expect((saved['groupIds'] as Map)['claude'], 3);
+
+      // 重启：读回会话，当前分组就是新选的
+      final again = newSession();
+      await again.load();
+      final v = (await again.loadGroups())!;
+      expect(v[AipApp.claude]!.current!.id, 3);
+      // 启动后核对密钥：留在新分组，不换密钥
+      await again.recheckKeys();
+      expect(
+        gw.keys.firstWhere((k) => k['id'] == keyId)['group_id'],
+        3,
+      );
+      expect(again.keyFor(AipApp.claude), key);
+      expect(gw.count('POST /api/v1/keys'), 2);
+    });
+
+    test('移动不了就新建一把再删旧的', () async {
+      addClaude2();
+      gw.rejectKeyUpdate = true;
+      final s = newSession();
+      await s.login(gw.email, gw.password);
+      final oldKey = s.keyFor(AipApp.claude);
+      final oldId = s.data!.keyIds[AipApp.claude]!;
+      final target = (await s.loadGroups())![AipApp.claude]!.options
+          .firstWhere((g) => g.id == 3);
+
+      await s.setGroup(AipApp.claude, target);
+
+      expect(gw.count('PUT /api/v1/keys/$oldId'), 1);
+      expect(gw.count('DELETE /api/v1/keys/$oldId'), 1);
+      expect(gw.keys.where((k) => k['id'] == oldId), isEmpty);
+      final newId = s.data!.keyIds[AipApp.claude]!;
+      expect(newId, isNot(oldId));
+      expect(s.keyFor(AipApp.claude), isNot(oldKey));
+      final row = gw.keys.firstWhere((k) => k['id'] == newId);
+      expect(row['group_id'], 3);
+      expect(row['name'], 'AI Pilot · 手机 · Claude · Xiaomi 23049PCD8C');
+      expect(s.data!.groupIds[AipApp.claude], 3);
+      // GPT 不受影响
+      expect(s.data!.groupIds[AipApp.gpt], 2);
+      expect(gw.count('POST /api/v1/keys'), 3);
+    });
+
+    test('旧密钥删不掉：新密钥照常用，切换算成功', () async {
+      addClaude2();
+      gw.rejectKeyUpdate = true;
+      gw.rejectKeyDelete = true;
+      final s = newSession();
+      await s.login(gw.email, gw.password);
+      final target = (await s.loadGroups())![AipApp.claude]!.options
+          .firstWhere((g) => g.id == 3);
+
+      await s.setGroup(AipApp.claude, target);
+
+      final newId = s.data!.keyIds[AipApp.claude]!;
+      expect(gw.keys.firstWhere((k) => k['id'] == newId)['group_id'], 3);
+      expect(s.keyFor(AipApp.claude), isNotEmpty);
+      expect(s.data!.groupIds[AipApp.claude], 3);
+    });
+
+    test('新建也失败：报错，原密钥和原分组不变', () async {
+      addClaude2();
+      final s = newSession();
+      await s.login(gw.email, gw.password);
+      gw.rejectKeyUpdate = true;
+      gw.rejectKeyCreate = true;
+      final key = s.keyFor(AipApp.claude);
+      final id = s.data!.keyIds[AipApp.claude]!;
+      final target = (await s.loadGroups())![AipApp.claude]!.options
+          .firstWhere((g) => g.id == 3);
+
+      await expectLater(
+        s.setGroup(AipApp.claude, target),
+        throwsA(isA<ApiError>()),
+      );
+      expect(s.keyFor(AipApp.claude), key);
+      expect(s.data!.keyIds[AipApp.claude], id);
+      expect(s.data!.groupIds[AipApp.claude], 1);
+    });
+
+    test('不适用于该应用的分组不能选，不发任何请求', () async {
+      final s = newSession();
+      await s.login(gw.email, gw.password);
+      final before = gw.requests.length;
+
+      await expectLater(
+        s.setGroup(
+          AipApp.claude,
+          const GatewayGroup(
+            id: 2,
+            name: 'GPT-1',
+            platform: 'openai',
+            status: 'active',
+          ),
+        ),
+        throwsA(
+          isA<ApiError>().having((e) => e.code, 'code', 'BAD_GROUP'),
+        ),
+      );
+      await expectLater(
+        s.setGroup(
+          AipApp.gpt,
+          const GatewayGroup(
+            id: 1,
+            name: 'Claude-1',
+            platform: 'anthropic',
+            status: 'active',
+          ),
+        ),
+        throwsA(
+          isA<ApiError>().having((e) => e.code, 'code', 'BAD_GROUP'),
+        ),
+      );
+      expect(gw.requests.length, before);
+    });
+
+    test('选过的分组后来没了：核对密钥时按默认规则重选并记下来', () async {
+      addClaude2();
+      final s = newSession();
+      await s.login(gw.email, gw.password);
+      final target = (await s.loadGroups())![AipApp.claude]!.options
+          .firstWhere((g) => g.id == 3);
+      await s.setGroup(AipApp.claude, target);
+      // 平台上这个分组下线了
+      gw.groups.removeWhere((g) => g['id'] == 3);
+
+      await s.recheckKeys();
+
+      expect(s.data!.groupIds[AipApp.claude], 1);
+      expect(
+        gw.keys.firstWhere((k) => k['id'] == s.data!.keyIds[AipApp.claude])['group_id'],
+        1,
+      );
+    });
+
+    test('API 密钥登录：没有分组可切换', () async {
+      final key = gw.addKey('my key', 1);
+      final s = newSession();
+      await s.loginWithKeys([key]);
+
+      expect(await s.loadGroups(), isNull);
+      await expectLater(
+        s.setGroup(
+          AipApp.claude,
+          const GatewayGroup(
+            id: 1,
+            name: 'Claude-1',
+            platform: 'anthropic',
+            status: 'active',
+          ),
+        ),
+        throwsA(
+          isA<ApiError>().having((e) => e.code, 'code', 'KEY_MODE'),
+        ),
+      );
+    });
+  });
 }
 
 class _ThrowingStore implements AipSecureStore {
