@@ -19,6 +19,7 @@ import 'package:Kelivo/core/services/asr/asr_audio_capture.dart';
 import 'package:Kelivo/features/home/widgets/chat_input_bar.dart';
 import 'package:Kelivo/l10n/app_localizations.dart';
 import 'package:Kelivo/shared/widgets/snackbar.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -428,6 +429,9 @@ void main() {
       String initial = '',
       bool claudeKey = true,
       Future<bool> Function()? onLongPressSend,
+      bool loading = false,
+      VoidCallback? onStop,
+      VoidCallback? onMore,
     }) async {
       tester.view.physicalSize = const Size(1080, 2340);
       tester.view.devicePixelRatio = 3;
@@ -481,6 +485,9 @@ void main() {
                   asrProvider: asr,
                   sendButtonTooltip: '发送',
                   onLongPressSend: onLongPressSend,
+                  loading: loading,
+                  onStop: onStop,
+                  onMore: onMore,
                   onSend: (input) async {
                     sent.add(input);
                     return ChatInputSubmissionResult.sent;
@@ -611,6 +618,52 @@ void main() {
       // 用过一次之后换回平常的提示
       expect(find.text('按住 说话，松开 发送，上滑 取消'), findsNothing);
       await finishUp(tester);
+    });
+
+    testWidgets('0.2.10 生成中：仍能按住说话，松手照常发送（交给上层排队）；空输入时右边是停止', (
+      tester,
+    ) async {
+      var stopped = 0;
+      await open(tester, loading: true, onStop: () => stopped++);
+      // 生成中、输入框空着：按住说话这一层还在，右边是停止键
+      expect(holdLayer, findsOneWidget);
+      expect(find.byKey(const ValueKey('stop')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('stop')));
+      await tester.pump();
+      expect(stopped, 1);
+      // 生成中按住说话：面板、边说边出字、松手发送都照常
+      final (finger, peer) = await holdInput(tester);
+      capture.speak(5);
+      peer.partial(0, '生成中也能说');
+      await settle(tester, 2);
+      expect(panelText(tester), '生成中也能说');
+      await holdLongEnough(tester, finger);
+      await settle(tester, 4);
+      expect(panelStatus(tester), '正在发送…');
+      peer.finalText(0, '生成中也能说。');
+      peer.done('stop');
+      await settle(tester);
+      expect(sent, hasLength(1));
+      expect(sent.single.text, '生成中也能说。');
+      await tester.pump(const Duration(milliseconds: 700));
+      await tester.pump(const Duration(milliseconds: 250));
+      await tester.pump();
+      expect(panel, findsNothing);
+      await finishUp(tester);
+    });
+
+    testWidgets('0.2.10 生成中：输入文字后发送键变回发送箭头，点了照常发出（排队）', (tester) async {
+      await open(tester, loading: true, onStop: () {});
+      expect(find.byKey(const ValueKey('stop')), findsOneWidget);
+      await tester.enterText(find.byType(TextField), '接着说');
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byKey(const ValueKey('send')), findsOneWidget);
+      expect(find.byKey(const ValueKey('stop')), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('send')));
+      await tester.pump();
+      expect(sent, hasLength(1));
+      expect(sent.single.text, '接着说');
     });
 
     testWidgets('按住说话：上滑松手 = 取消，什么都不发、输入框还是空的', (tester) async {
@@ -2074,6 +2127,138 @@ void main() {
       expect(sent, hasLength(1));
       await finishUp(tester);
       expect(panel, findsNothing);
+    });
+
+    // ---------------------------------------------------------------- 0.2.10 手机单行胶囊
+
+    Future<void> asPhone(Future<void> Function() body) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      try {
+        await body();
+      } finally {
+        debugDefaultTargetPlatformOverride = null;
+      }
+    }
+
+    testWidgets('0.2.10 手机单行胶囊：占位“发消息或按住说话…”，+ 在左，麦克风（40×40）在右，没有第二行的模型 / 强度按钮', (
+      tester,
+    ) async {
+      await asPhone(() async {
+        await open(tester);
+        // 第一次还是那句引导；看过一次之后换成胶囊的占位
+        expect(find.text('按住 说话，松开 发送，上滑 取消'), findsOneWidget);
+        await tester.runAsync(() => settings.markAipHoldTalkHintSeen());
+        await tester.pump();
+        final placeholder = find.text('发消息或按住说话…');
+        expect(placeholder, findsOneWidget);
+
+        final add = find.byKey(const ValueKey('aip-capsule-add'));
+        expect(add, findsOneWidget);
+        expect(mic, findsOneWidget);
+        expect(
+          tester.getSize(find.byKey(const ValueKey('aip-voice-mic'))),
+          const Size(40, 40),
+        );
+        // 一整行：+ 在左，输入在中间，麦克风在右
+        expect(
+          tester.getCenter(add).dx,
+          lessThan(tester.getCenter(placeholder).dx),
+        );
+        expect(
+          tester.getCenter(mic).dx,
+          greaterThan(tester.getCenter(placeholder).dx),
+        );
+        // + 和麦克风在同一行（没有第二行工具条）
+        expect(
+          (tester.getCenter(add).dy - tester.getCenter(mic).dy).abs(),
+          lessThan(4),
+        );
+        // 模型 / 推理强度按钮从输入栏拿掉了（挪到顶部标题栏）
+        expect(find.byTooltip('选择模型'), findsNothing);
+        expect(find.byTooltip('思维链强度'), findsNothing);
+        await finishUp(tester);
+      });
+    });
+
+    testWidgets('0.2.10 手机单行胶囊：点 + 打开更多；按住胶囊输入区 300ms 进入按住说话，松手发送', (
+      tester,
+    ) async {
+      await asPhone(() async {
+        var more = 0;
+        await open(tester, onMore: () => more++);
+        await tester.tap(find.byKey(const ValueKey('aip-capsule-add')));
+        await tester.pump();
+        expect(more, 1);
+        expect(asr.isActive, isFalse);
+        expect(panel, findsNothing);
+        // 按住胶囊中间（输入区）照样进入按住说话
+        final (finger, peer) = await holdInput(tester);
+        capture.speak(5);
+        peer.partial(0, '胶囊里按住');
+        await settle(tester, 2);
+        expect(panelText(tester), '胶囊里按住');
+        await holdLongEnough(tester, finger);
+        await settle(tester, 4);
+        expect(panelStatus(tester), '正在发送…');
+        peer.finalText(0, '胶囊里按住。');
+        peer.done('stop');
+        await settle(tester);
+        expect(sent.map((s) => s.text), ['胶囊里按住。']);
+        await tester.pump(const Duration(milliseconds: 700));
+        await tester.pump(const Duration(milliseconds: 250));
+        await tester.pump();
+        expect(panel, findsNothing);
+        await finishUp(tester);
+      });
+    });
+
+    testWidgets('0.2.10 手机单行胶囊：按住麦克风 300ms 也进入按住说话，松手发送', (tester) async {
+      await asPhone(() async {
+        await open(tester);
+        final finger = await tester.startGesture(tester.getCenter(mic));
+        await tester.pump(const Duration(milliseconds: 320));
+        await settle(tester);
+        expect(asr.isListening, isTrue);
+        expect(panel, findsOneWidget);
+        final peer = peers.last;
+        await tester.pump(const Duration(milliseconds: 720));
+        peer.partial(0, '按住麦克风');
+        await settle(tester, 2);
+        await holdLongEnough(tester, finger);
+        await settle(tester, 4);
+        peer.finalText(0, '按住麦克风。');
+        peer.done('stop');
+        await settle(tester);
+        expect(sent.map((s) => s.text), ['按住麦克风。']);
+        await tester.pump(const Duration(milliseconds: 700));
+        await tester.pump(const Duration(milliseconds: 250));
+        await tester.pump();
+        await finishUp(tester);
+      });
+    });
+
+    testWidgets('0.2.10 手机单行胶囊：生成中空输入时右边是停止；有字时变回发送箭头，点了照常发出', (
+      tester,
+    ) async {
+      await asPhone(() async {
+        var stopped = 0;
+        await open(tester, loading: true, onStop: () => stopped++);
+        expect(find.byKey(const ValueKey('stop')), findsOneWidget);
+        await tester.tap(find.byKey(const ValueKey('stop')));
+        await tester.pump();
+        expect(stopped, 1);
+        // 生成中也能按住说话
+        expect(holdLayer, findsOneWidget);
+        await tester.enterText(find.byType(TextField), '生成中接着说');
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(find.byKey(const ValueKey('send')), findsOneWidget);
+        expect(find.byKey(const ValueKey('stop')), findsNothing);
+        await tester.tap(find.byKey(const ValueKey('send')));
+        await tester.pump();
+        expect(sent.map((s) => s.text), ['生成中接着说']);
+        await finishUp(tester);
+      });
     });
   });
 }

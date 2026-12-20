@@ -1,4 +1,4 @@
-// AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-20. See MODIFICATIONS.md.
+// AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-21. See MODIFICATIONS.md.
 import 'package:Kelivo/aip/aip_config.dart';
 import 'package:Kelivo/aip/aip_asr.dart';
 import 'package:Kelivo/aip/aip_background.dart';
@@ -795,8 +795,12 @@ class SettingsProvider extends ChangeNotifier {
     _aipCompareCostNoticeShown =
         prefs.getBool(_aipCompareCostNoticeKey) ?? false;
     _aipCompareHintSeen = prefs.getBool(_aipCompareHintKey) ?? false;
-    // AI Pilot（0.2.9）：思考卡片展开/折叠记忆（默认展开，结束时保持展开不收缩）
-    _aipThinkingExpanded = prefs.getBool(_aipThinkingExpandedKey) ?? true;
+    // AI Pilot（0.2.10）：思考卡片默认不显示（首次遇到思考内容时询问一次）；
+    // 展开/折叠记忆默认折叠成一行（“思考了 N 秒 ▸”）。
+    _aipShowThinking = prefs.getBool(_aipShowThinkingKey) ?? false;
+    _aipThinkingPromptSeen =
+        prefs.getBool(_aipThinkingPromptSeenKey) ?? false;
+    _aipThinkingExpanded = prefs.getBool(_aipThinkingExpandedKey) ?? false;
     _aipHoldTalkHintSeen = prefs.getBool(_aipHoldTalkHintKey) ?? false;
     _aipPendingCamera = prefs.getString(_aipPendingCameraKey);
 
@@ -4192,10 +4196,35 @@ class SettingsProvider extends ChangeNotifier {
   bool _aipCompareCostNoticeShown = false;
   bool _aipCompareHintSeen = false;
 
+  // AI Pilot（0.2.10）：是否显示思考卡片。默认关（只显示回答）；打开后思考内容默认折叠成一行。
+  static const String _aipShowThinkingKey = 'aip_show_thinking_v1';
+  bool _aipShowThinking = false;
+  bool get aipShowThinking => _aipShowThinking;
+
+  Future<void> setAipShowThinking(bool value) async {
+    if (_aipShowThinking == value) return;
+    _aipShowThinking = value;
+    notifyListeners();
+    await _preferences.setBool(_aipShowThinkingKey, value);
+  }
+
+  // AI Pilot（0.2.10）：首次遇到思考内容时的轻提示只问一次。
+  static const String _aipThinkingPromptSeenKey =
+      'aip_thinking_prompt_seen_v1';
+  bool _aipThinkingPromptSeen = false;
+  bool get aipThinkingPromptSeen => _aipThinkingPromptSeen;
+
+  Future<void> markAipThinkingPromptSeen() async {
+    if (_aipThinkingPromptSeen) return;
+    _aipThinkingPromptSeen = true;
+    notifyListeners();
+    await _preferences.setBool(_aipThinkingPromptSeenKey, true);
+  }
+
   // AI Pilot（0.2.9）：思考卡片默认展开还是折叠（用户点过卡片就记住；新回复沿用这个选择）。
-  // 默认展开：思考结束时卡片不收缩，避免“结束时卡片突然变短/消失”。
+  // 0.2.10：默认折叠成一行；用户点开过就记住展开。
   static const String _aipThinkingExpandedKey = 'aip_thinking_expanded_v1';
-  bool _aipThinkingExpanded = true;
+  bool _aipThinkingExpanded = false;
   bool get aipThinkingExpanded => _aipThinkingExpanded;
 
   Future<void> setAipThinkingExpanded(bool value) async {

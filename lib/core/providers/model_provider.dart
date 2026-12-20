@@ -1,4 +1,4 @@
-// AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-20. See MODIFICATIONS.md.
+// AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-21. See MODIFICATIONS.md.
 import '../utils/provider_url.dart';
 import '../services/auth/provider_oauth_service.dart';
 import '../services/auth/claude_oauth_request.dart';

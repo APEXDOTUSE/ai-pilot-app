@@ -72,10 +72,14 @@ class AipModelPickerSheet extends StatefulWidget {
     this.allowInherit = false,
     this.inheritLabel,
     this.compare,
+    this.footer,
   });
 
   /// 非空时顶部显示“同时问两个模型”的开关（只在对话里选模型时给）。
   final AipPickerCompare? compare;
+
+  /// AI Pilot（0.2.10）：固定在面板底部的一栏（标题栏点开时放“思考强度”）。选完模型照常收起面板。
+  final Widget? footer;
 
   /// 只列这个服务商的模型（设置里按服务商选默认模型时用）。此时不显示“常用”。
   final String? limitProviderKey;
@@ -471,6 +475,7 @@ class _AipModelPickerSheetState extends State<AipModelPickerSheet> {
                   ),
                 ),
               ),
+              if (widget.footer != null) widget.footer!,
               if (widget.compare != null && _compareOn) _doneBar(),
             ],
           ),

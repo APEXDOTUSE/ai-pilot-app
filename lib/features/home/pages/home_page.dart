@@ -1,6 +1,9 @@
-// AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-20. See MODIFICATIONS.md.
+// AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-21. See MODIFICATIONS.md.
 import '../../../aip/aip_compare.dart';
+import '../../../aip/aip_thinking.dart';
 import '../../../aip/pages/aip_compare_ui.dart';
+import '../../../aip/pages/aip_reasoning_strength_footer.dart';
+import '../../../core/services/api/reasoning/reasoning_selection.dart';
 import '../widgets/model_icon.dart';
 import '../services/composer_document_route.dart';
 import '../../chat/controllers/conversation_find_controller.dart';
@@ -15,6 +18,7 @@ import '../../intelligent_ui/host/ui_host_scope.dart';
 import '../../chat/widgets/context_dialog.dart';
 import '../../chat/widgets/image_context_panel.dart';
 import '../../../core/models/context_compression_task.dart';
+import '../../../core/models/assistant.dart';
 import '../../../core/models/context_operation.dart';
 import '../services/tool_approval_service.dart';
 import '../../chat/widgets/compress_context_options_dialog.dart';
@@ -1019,6 +1023,13 @@ class _HomePageState extends State<HomePage>
       conversation: _controller.currentConversation,
       assistant: assistant,
     );
+    // AI Pilot（0.2.10）：标题栏第二行“模型名 · 强度 ▾”
+    final aipStrength = _aipModelStrengthLabel(settings, assistant);
+    final modelStrengthLabel = modelInfo.modelDisplay == null
+        ? null
+        : (aipStrength == null
+              ? modelInfo.modelDisplay
+              : '${modelInfo.modelDisplay} · $aipStrength');
 
     _controller.setCompactDesktopLayout(
       desktop && width < AppBreakpoints.tablet,
@@ -1036,7 +1047,57 @@ class _HomePageState extends State<HomePage>
       context,
       providerName: modelInfo.providerName,
       modelDisplay: modelInfo.modelDisplay,
+      modelStrengthLabel: modelStrengthLabel,
       cs: cs,
+    );
+  }
+
+  /// AI Pilot（0.2.10）：当前模型这一档思考强度的短名（关 / 低 / 中 / 高 / 极高 …）；
+  /// 模型不支持推理时返回 null（标题栏只显示模型名）。
+  String? _aipModelStrengthLabel(
+    SettingsProvider settings,
+    Assistant? assistant,
+  ) {
+    final model = resolveChatModel(
+      settings,
+      conversation: _controller.currentConversation,
+      assistant: assistant,
+    );
+    final providerKey = model.providerKey;
+    final modelId = model.modelId;
+    if (providerKey == null || modelId == null) return null;
+    final config = settings.getProviderConfig(providerKey);
+    if (!ModelSpecResolver.instance.spec(config, modelId).supportsReasoning) {
+      return null;
+    }
+    final resolved = effectiveReasoning(
+      settings: settings,
+      config: config,
+      modelId: modelId,
+      assistant: assistant,
+    );
+    return reasoningLevelLabel(AppLocalizations.of(context)!, resolved.effective);
+  }
+
+  /// AI Pilot（0.2.10）：标题栏点开的模型面板底部那一栏（思考强度 关/低/中/高）。
+  Widget? _aipStrengthFooter() {
+    final settings = context.read<SettingsProvider>();
+    final conversation = _controller.currentConversation;
+    final assistant = context
+        .read<AssistantProvider>()
+        .resolveConversationAssistant(conversation?.assistantId);
+    final model = resolveChatModel(
+      settings,
+      conversation: conversation,
+      assistant: assistant,
+    );
+    final providerKey = model.providerKey;
+    final modelId = model.modelId;
+    if (providerKey == null || modelId == null) return null;
+    return AipReasoningStrengthFooter(
+      providerKey: providerKey,
+      modelId: modelId,
+      assistant: assistant,
     );
   }
 
@@ -1044,6 +1105,7 @@ class _HomePageState extends State<HomePage>
     BuildContext context, {
     required String? providerName,
     required String? modelDisplay,
+    String? modelStrengthLabel,
     required ColorScheme cs,
   }) {
     final allSelected = _controller.allSelectableMessagesSelected;
@@ -1056,6 +1118,7 @@ class _HomePageState extends State<HomePage>
       conversationId: _controller.currentConversation?.id,
       providerName: providerName,
       modelDisplay: modelDisplay,
+      modelStrengthLabel: modelStrengthLabel,
       onToggleDrawer: () => _drawerController.toggle(),
       onDismissKeyboard: _controller.dismissKeyboard,
       onSelectConversation: (id) {
@@ -1080,8 +1143,11 @@ class _HomePageState extends State<HomePage>
       canToggleTemporaryConversation:
           _controller.canToggleTemporaryConversation,
       temporaryConversationEnabled: _controller.isTemporaryConversation,
-      onSelectModel: () =>
-          showModelSelectSheet(context, controller: _controller),
+      onSelectModel: () => showModelSelectSheet(
+        context,
+        controller: _controller,
+        aipFooter: _aipStrengthFooter(),
+      ),
       globalSearchMode: _controller.isGlobalSearchMode,
       globalSearchQuery: _controller.globalSearchQuery,
       onGlobalSearchQueryChanged: _controller.setGlobalSearchQuery,
@@ -1456,6 +1522,15 @@ class _HomePageState extends State<HomePage>
     }
 
     final settings = context.watch<SettingsProvider>();
+    // AI Pilot（0.2.10）：思考卡片默认不显示（只显示回答）；第一次遇到思考内容时轻提示问一次。
+    final aipShowThinking = settings.showThinkingCards && settings.aipShowThinking;
+    if (aipShouldAskShowThinking(
+      showThinking: settings.aipShowThinking,
+      promptSeen: settings.aipThinkingPromptSeen,
+      messages: _controller.chatController.collapsedMessages,
+    )) {
+      _askShowThinkingOnce(context, settings);
+    }
     final suggestionsEnabled = settings.isSuggestionGenerationEnabled;
     final suggestions = context.select<ChatService, List<String>>(
       (chat) => suggestionsEnabled && conversationId != null
@@ -1551,7 +1626,7 @@ class _HomePageState extends State<HomePage>
       chatFontScale: settings.chatFontScale,
       collapseThinking: settings.autoCollapseThinking,
       collapseThinkingSteps: settings.collapseThinkingSteps,
-      showThinkingCards: settings.showThinkingCards,
+      showThinkingCards: aipShowThinking,
       showToolCards: settings.showToolCards,
       showProducedFiles: settings.showProducedFiles,
       showToolResultSummary: settings.showToolResultSummary,
@@ -2179,6 +2254,29 @@ class _HomePageState extends State<HomePage>
       onOperations: () =>
           _showContextOperations(targetConversationId: conversationId),
     );
+  }
+
+  bool _thinkingPromptScheduled = false;
+
+  /// AI Pilot（0.2.10）：第一次遇到思考内容时问一次要不要显示思考卡片（写明打开 / 关闭的路径）。
+  void _askShowThinkingOnce(BuildContext context, SettingsProvider settings) {
+    if (_thinkingPromptScheduled) return;
+    _thinkingPromptScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _thinkingPromptScheduled = false;
+      if (!mounted) return;
+      // 先记“问过了”，以后不再弹
+      unawaited(settings.markAipThinkingPromptSeen());
+      showAppSnackBar(
+        context,
+        message: aipThinkingPromptMessage,
+        duration: const Duration(seconds: 8),
+        actionLabel: aipThinkingPromptAction,
+        onAction: () {
+          unawaited(settings.setAipShowThinking(true));
+        },
+      );
+    });
   }
 
   Future<void> _openReasoningSettings() async {

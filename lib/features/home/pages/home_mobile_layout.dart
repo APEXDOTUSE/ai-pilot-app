@@ -1,3 +1,4 @@
+// AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-21. See MODIFICATIONS.md.
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart'
@@ -36,6 +37,7 @@ class HomeMobileScaffold extends StatelessWidget {
     required this.conversationId,
     required this.providerName,
     required this.modelDisplay,
+    this.modelStrengthLabel,
     required this.onToggleDrawer,
     required this.onDismissKeyboard,
     required this.onSelectConversation,
@@ -63,6 +65,10 @@ class HomeMobileScaffold extends StatelessWidget {
   final String? conversationId;
   final String? providerName;
   final String? modelDisplay;
+
+  /// AI Pilot（0.2.10）：标题栏第二行显示的“模型名 · 强度”（如 Claude Opus 5.5 · 高），
+  /// 后面带一个 ▾，点一下打开模型 + 思考强度面板。为空时沿用原来的“模型名 (服务商)”。
+  final String? modelStrengthLabel;
   final VoidCallback onToggleDrawer;
   final VoidCallback onDismissKeyboard;
   final void Function(String id) onSelectConversation;
@@ -217,22 +223,12 @@ class HomeMobileScaffold extends StatelessWidget {
                       if (providerName != null && modelDisplay != null)
                         Padding(
                           padding: const EdgeInsets.only(top: 2),
-                          child: InkWell(
-                            borderRadius: BorderRadius.circular(6),
+                          child: AipTitleModelLabel(
+                            modelDisplay: modelDisplay!,
+                            providerName: providerName!,
+                            modelStrengthLabel: modelStrengthLabel,
                             onTap: onSelectModel,
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 0),
-                              child: AnimatedTextSwap(
-                                text: '$modelDisplay ($providerName)',
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  color: cs.onSurface.withValues(alpha: 0.6),
-                                  fontWeight: AppFontWeights.medium,
-                                ),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
+                            color: cs.onSurface.withValues(alpha: 0.6),
                           ),
                         ),
                     ],
@@ -248,22 +244,12 @@ class HomeMobileScaffold extends StatelessWidget {
                 if (providerName != null && modelDisplay != null)
                   Padding(
                     padding: const EdgeInsets.only(top: 2),
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(6),
+                    child: AipTitleModelLabel(
+                      modelDisplay: modelDisplay!,
+                      providerName: providerName!,
+                      modelStrengthLabel: modelStrengthLabel,
                       onTap: onSelectModel,
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 0),
-                        child: AnimatedTextSwap(
-                          text: '$modelDisplay ($providerName)',
-                          style: TextStyle(
-                            fontSize: 11,
-                            color: cs.onSurface.withValues(alpha: 0.6),
-                            fontWeight: AppFontWeights.medium,
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
+                      color: cs.onSurface.withValues(alpha: 0.6),
                     ),
                   ),
               ],
@@ -618,6 +604,50 @@ class _GlassCircleButtonState extends State<_GlassCircleButton> {
               ),
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+
+/// AI Pilot（0.2.10）：标题栏第二行——“模型名 · 思考强度 ▾”（如 Claude Opus 5.5 · 高 ▾），
+/// 点一下打开模型 + 思考强度面板（见 home_page.dart 的 onSelectModel）。
+/// modelStrengthLabel 为空时沿用原来的“模型名 (服务商)”。
+class AipTitleModelLabel extends StatelessWidget {
+  const AipTitleModelLabel({
+    super.key,
+    required this.modelDisplay,
+    required this.providerName,
+    this.modelStrengthLabel,
+    required this.onTap,
+    required this.color,
+  });
+
+  final String modelDisplay;
+  final String providerName;
+  final String? modelStrengthLabel;
+  final VoidCallback onTap;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    final label = modelStrengthLabel;
+    return InkWell(
+      key: const ValueKey('aip-title-model'),
+      borderRadius: BorderRadius.circular(6),
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 0),
+        child: AnimatedTextSwap(
+          text: label != null ? '$label ▾' : '$modelDisplay ($providerName)',
+          style: TextStyle(
+            fontSize: 11,
+            color: color,
+            fontWeight: AppFontWeights.medium,
+          ),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
         ),
       ),
     );

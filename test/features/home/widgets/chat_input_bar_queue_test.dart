@@ -1,3 +1,4 @@
+// AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-21. See MODIFICATIONS.md.
 import 'dart:io';
 import 'package:Kelivo/shared/widgets/snackbar.dart';
 import 'package:Kelivo/features/home/services/composer_document_route.dart';
@@ -1018,6 +1019,10 @@ void main() {
   });
 
   testWidgets('reasoning button hides level badge by default', (tester) async {
+    // AI Pilot（0.2.10）：手机单行胶囊把模型 / 推理强度按钮移到标题栏了，这里用宽屏布局验证按钮本身
+    tester.view.physicalSize = const Size(1280, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
     final controller = TextEditingController();
     final focusNode = FocusNode();
     addTearDown(controller.dispose);
@@ -1046,6 +1051,10 @@ void main() {
     addTearDown(settings.dispose);
     await settings.loaded;
     await settings.setShowReasoningLevelBadge(true);
+    // AI Pilot（0.2.10）：手机单行胶囊把模型 / 推理强度按钮移到标题栏了，这里用宽屏布局验证按钮本身
+    tester.view.physicalSize = const Size(1280, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
 
     final controller = TextEditingController();
     final focusNode = FocusNode();
@@ -1103,12 +1112,15 @@ Future<void> tapSendButton(WidgetTester tester) async {
 }
 
 Finder _mainInputSurfaceFinder() {
+  // AI Pilot（0.2.10）：手机上输入框改成单行圆角胶囊，圆角是 26；宽屏 / 平板还是 20。
   return find.byWidgetPredicate(
     (widget) =>
         widget is Container &&
         widget.decoration is BoxDecoration &&
-        (widget.decoration! as BoxDecoration).borderRadius ==
-            BorderRadius.circular(20),
+        ((widget.decoration! as BoxDecoration).borderRadius ==
+                BorderRadius.circular(20) ||
+            (widget.decoration! as BoxDecoration).borderRadius ==
+                BorderRadius.circular(26)),
   );
 }
 

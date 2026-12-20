@@ -1,4 +1,4 @@
-// AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-20. See MODIFICATIONS.md.
+// AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-21. See MODIFICATIONS.md.
 import 'package:Kelivo/aip/aip_compare.dart';
 import 'package:Kelivo/aip/aip_config.dart';
 import 'package:Kelivo/aip/aip_thinking.dart';
@@ -5947,11 +5947,8 @@ class _ChainOfThoughtReasoningStepState
             ? _localExpanded
             : null) ??
         widget.step.expanded;
-    if (widget.step.loading) {
-      return expanded
-          ? _ReasoningStepState.expanded
-          : _ReasoningStepState.preview;
-    }
+    // AI Pilot（0.2.10）：默认折叠成一行（“思考了 N 秒 ▸” / 思考中“思考中 N 秒 ▸”），
+    // 点一下才展开；不再在思考过程中默认撑出预览块。
     return expanded
         ? _ReasoningStepState.expanded
         : _ReasoningStepState.collapsed;
@@ -6053,27 +6050,38 @@ class _ChainOfThoughtReasoningStepState
     final ranges =
         find?.ranges(FindPart.reasoning, widget.sourceOrdinal) ??
         const <SourceSpan>[];
+    // AI Pilot（0.2.10）：折叠成一行时只显示耗时（“思考了 N 秒” / “思考中 N 秒”）；
+    // 展开或没有计时信息时还是“深度思考 + 耗时”。
+    final compactCollapsedLabel =
+        state != _ReasoningStepState.expanded && widget.step.startAt != null;
     final label = ThinkingSheen(
       enabled: widget.step.loading,
       color: fg.strong,
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text(
-            l10n.chatMessageWidgetDeepThinking,
-            style: TextStyle(
-              fontSize: 13,
-              fontWeight: AppFontWeights.semibold,
-              color: fg.strong,
+          if (!compactCollapsedLabel)
+            Text(
+              l10n.chatMessageWidgetDeepThinking,
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: AppFontWeights.semibold,
+                color: fg.strong,
+              ),
             ),
-          ),
           if (widget.step.startAt != null) ...[
-            const SizedBox(width: 6),
+            if (!compactCollapsedLabel) const SizedBox(width: 6),
             ValueListenableBuilder<int>(
               valueListenable: _elapsedTick,
               builder: (context, _, __) => Text(
                 _elapsed(),
-                style: TextStyle(fontSize: 13, color: fg.medium),
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: compactCollapsedLabel
+                      ? AppFontWeights.semibold
+                      : null,
+                  color: compactCollapsedLabel ? fg.strong : fg.medium,
+                ),
               ),
             ),
           ],

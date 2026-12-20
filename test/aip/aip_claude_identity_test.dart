@@ -3,9 +3,13 @@
 // device_id 持久保存；session_id 按聊天会话生成（同一会话内不变、新对话换新、重启重新生成）。
 import 'package:Kelivo/aip/aip_claude_identity.dart';
 import 'package:Kelivo/aip/pages/aip_claude_identity_section.dart';
+import 'package:Kelivo/core/providers/settings_provider.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import '../support/business_test_harness.dart';
 
 final _uuid = RegExp(
   r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
@@ -110,13 +114,26 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     final identity = AipClaudeIdentity.instance..debugReset();
     addTearDown(identity.debugReset);
+    // 0.2.10：这一块多了“显示思考过程”开关（读 SettingsProvider），测试里给一个
+    final settings = SettingsProvider(createBusinessTestPreferences());
+    await settings.loaded;
+    addTearDown(settings.dispose);
     await tester.pumpWidget(
-      const MaterialApp(home: Scaffold(body: AipClaudeIdentitySection())),
+      ChangeNotifierProvider<SettingsProvider>.value(
+        value: settings,
+        child: const MaterialApp(
+          home: Scaffold(body: AipClaudeIdentitySection()),
+        ),
+      ),
     );
     expect(find.text('Claude Code 模拟'), findsOneWidget);
     expect(find.textContaining('Claude Code 身份'), findsNothing);
     expect(find.textContaining('部分分组要求'), findsNothing);
-    final tile = find.byType(SwitchListTile);
+    final tile = find.ancestor(
+      of: find.text('Claude Code 模拟'),
+      matching: find.byType(SwitchListTile),
+    );
+    expect(tile, findsOneWidget);
     expect(tester.widget<SwitchListTile>(tile).subtitle, isNull);
     expect(tester.widget<SwitchListTile>(tile).value, isTrue);
 

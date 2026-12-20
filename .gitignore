@@ -83,11 +83,3 @@ internationalization.md
 # MCP/tools UI screenshots stay local, outside the tracked test suite.
 /test/goldens/baselines/mcp_*.png
 /test/goldens/baselines/tools_*.png
-
-# AI Pilot: never commit signing material, internal notes or build logs
-/android/key.properties
-*.jks
-*.keystore
-PROGRESS*.md
-REPORT*.md
-*.log

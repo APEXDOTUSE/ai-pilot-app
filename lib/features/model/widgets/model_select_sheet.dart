@@ -1,4 +1,4 @@
-// AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-20. See MODIFICATIONS.md.
+// AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-21. See MODIFICATIONS.md.
 import 'package:Kelivo/aip/aip_config.dart';
 import 'package:Kelivo/aip/pages/aip_model_picker.dart';
 import 'package:Kelivo/core/services/haptics.dart';
@@ -199,6 +199,8 @@ Future<ModelSelection?> showModelSelector(
   String? inheritLabel,
   // AI Pilot：对话里的面板顶部带“同时问两个模型”的开关（只有手机上的 AI Pilot 面板认）
   AipPickerCompare? aipCompare,
+  // AI Pilot（0.2.10）：面板底部固定的一栏（标题栏点开时放思考强度 关/低/中/高）
+  Widget? aipFooter,
 }) async {
   if (_modelSelectorOpen) return null;
   _modelSelectorOpen = true;
@@ -241,6 +243,7 @@ Future<ModelSelection?> showModelSelector(
               allowInherit: allowInherit,
               inheritLabel: inheritLabel,
               compare: aipCompare,
+              footer: aipFooter,
             ),
     );
   } finally {
@@ -306,6 +309,7 @@ Future<ModelSelection?> showModelSelectorWithCurrentChatFallback(
 Future<void> showModelSelectSheet(
   BuildContext context, {
   required HomePageController controller,
+  Widget? aipFooter,
 }) async {
   final settings = context.read<SettingsProvider>();
   final assistantProvider = context.read<AssistantProvider>();
@@ -380,6 +384,7 @@ Future<void> showModelSelectSheet(
               }
             },
           ),
+    aipFooter: aipFooter,
   );
   if (sel == null) return;
   await applyPick(sel);

@@ -1,4 +1,4 @@
-// AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-20. See MODIFICATIONS.md.
+// AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-21. See MODIFICATIONS.md.
 import '../../../shared/utils/attachment_read_labels.dart';
 import '../../../core/models/image_edit_document.dart';
 import '../../chat/pages/image_viewer_page.dart';
@@ -2266,10 +2266,15 @@ class _ChatInputBarState extends State<ChatInputBar>
     final l10n = AppLocalizations.of(context)!;
     // AI Pilot（0.2.4）：能按住说话、还没用过时，输入框里先给一句引导
     if (_holdHintActive) return holdTalkHint;
+    // AI Pilot（0.2.10）：手机单行胶囊的占位文案
+    if (AipFeatures.voiceInput && !AipFeatures.voice && _isCapsuleLayout(context)) {
+      return capsuleHint;
+    }
     return l10n.chatInputBarHint;
   }
 
   static const String holdTalkHint = '按住 说话，松开 发送，上滑 取消';
+  static const String capsuleHint = '发消息或按住说话…';
   bool _holdHintActive = false;
 
   // ---------------------------------------------------------------------------
@@ -2295,6 +2300,11 @@ class _ChatInputBarState extends State<ChatInputBar>
     return found;
   }
 
+  /// AI Pilot（0.2.10）：手机上的单行胶囊布局（桌面平台即使窗口窄也沿用原来的两行布局）。
+  bool _isCapsuleLayout(BuildContext context) =>
+      !PlatformUtils.isDesktopTarget &&
+      MediaQuery.sizeOf(context).width < AppBreakpoints.tablet;
+
   /// Offers expansion once the collapsed field wraps onto a third line.
   void _scheduleExpandCheck() {
     if (_expandCheckScheduled) return;
@@ -2312,10 +2322,13 @@ class _ChatInputBarState extends State<ChatInputBar>
       // button narrows the field, and a long unbreakable word can then wrap
       // onto fewer lines, so measuring the current width would let the
       // button toggle itself on and off every frame.
+      // 折叠时右侧留白：胶囊是 4，原来的布局是 AppSpacing.md
+      final collapsedRight =
+          mounted && _isCapsuleLayout(context) ? 4.0 : AppSpacing.md;
       final buttonWidth = _canExpand
           ? editable.size.width
           : editable.size.width -
-                (_expandButtonExtent + AppSpacing.xs - AppSpacing.md);
+                (_expandButtonExtent + AppSpacing.xs - collapsedRight);
       // With the button already present, the field has exactly buttonWidth.
       // Reuse its completed layout instead of shaping the whole draft again.
       // Only the initial probe needs to measure the hypothetical narrower field.
@@ -2849,7 +2862,8 @@ class _ChatInputBarState extends State<ChatInputBar>
   bool _holdLayerWanted(bool showVoiceInput) {
     if (_voiceHoldY != null) return true; // 按着的时候不能拆掉，否则这次手势就丢了
     if (!AipFeatures.voiceInput || AipFeatures.voice) return false;
-    if (!showVoiceInput || _composerLocked || widget.loading) return false;
+    // AI Pilot（0.2.10）：AI 正在思考 / 输出时也能按住说话（发送走排队逻辑）。
+    if (!showVoiceInput || _composerLocked) return false;
     if (_ownsVoiceSession || _controller.text.isNotEmpty) return false;
     // 判断不了“是不是正在打字”（没传 focusNode）就不加这一层，免得盖住长按粘贴
     final focus = widget.focusNode;
@@ -2894,8 +2908,78 @@ class _ChatInputBarState extends State<ChatInputBar>
     );
   }
 
+  /// AI Pilot（0.2.10）：手机上的单行圆角胶囊输入栏（豆包式）：
+  /// 左：+（加图 / 附件 / 更多工具）；中间：文本输入（空着时整块可长按按住说话）；
+  /// 右：语音 / 按住说话 + 发送（生成中没有输入时变停止；有输入时还是发送，走排队）。
+  Widget _buildCapsuleRow(
+    BuildContext context,
+    ThemeData theme, {
+    required Widget editor,
+    required bool showVoiceInput,
+  }) {
+    final l10n = AppLocalizations.of(context)!;
+    final hasInput =
+        _controller.text.trim().isNotEmpty ||
+        _images.isNotEmpty ||
+        _docs.isNotEmpty ||
+        _uiContext != null;
+    return Row(
+      key: const ValueKey('actions'),
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        if (widget.showMoreButton)
+          Padding(
+            padding: const EdgeInsetsDirectional.only(start: 4),
+            child: _CompactIconButton(
+              key: const ValueKey('aip-capsule-add'),
+              tooltip: l10n.chatInputBarMoreTooltip,
+              icon: Lucide.Plus,
+              active: widget.moreOpen,
+              onTap: _composerLocked ? null : widget.onMore,
+              childBuilder: (c) => AnimatedSwitcher(
+                duration: const Duration(milliseconds: 200),
+                transitionBuilder: (child, anim) => RotationTransition(
+                  turns: Tween<double>(begin: 0.85, end: 1).animate(anim),
+                  child: FadeTransition(opacity: anim, child: child),
+                ),
+                child: Icon(
+                  widget.moreOpen ? Lucide.X : Lucide.Plus,
+                  key: ValueKey(widget.moreOpen ? 'close' : 'add'),
+                  size: 20,
+                  color: c,
+                ),
+              ),
+            ),
+          ),
+        Expanded(child: editor),
+        if (showVoiceInput) _voiceButton(context),
+        Padding(
+          padding: const EdgeInsetsDirectional.only(end: 6),
+          child: _CompactSendButton(
+            enabled: hasInput && !_composerLocked && !_hasUnreadyAttachments,
+            loading: widget.loading && (!hasInput || _composerLocked),
+            onSend: _handleSend,
+            onLongPress: widget.onLongPressSend == null
+                ? null
+                : () async {
+                    final go = await widget.onLongPressSend!();
+                    if (go && mounted) {
+                      await _handleSend();
+                    }
+                  },
+            onStop: widget.loading ? widget.onStop : null,
+            color: theme.colorScheme.primary,
+            icon: Lucide.ArrowUp,
+            tooltip: widget.sendButtonTooltip,
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _voiceButton(BuildContext context) {
-    final enabled = !_composerLocked && !widget.loading;
+    // AI Pilot（0.2.10）：生成中也保持可用（松手发送会进队列，等这一轮答完再发）。
+    final enabled = !_composerLocked;
     final label = AppLocalizations.of(context)!.chatInputBarVoiceInputTooltip;
     if (AipFeatures.voice) {
       return _CompactIconButton(
@@ -2942,11 +3026,12 @@ class _ChatInputBarState extends State<ChatInputBar>
       child: Tooltip(
         message: label,
         triggerMode: TooltipTriggerMode.manual,
+        // AI Pilot（0.2.10）：麦克风命中区放大（36 → 40），按住说话更好按
         child: SizedBox.square(
-          dimension: 36,
+          dimension: 40,
           child: Icon(
             Lucide.Mic,
-            size: 21,
+            size: 22,
             color: Theme.of(
               context,
             ).colorScheme.onSurface.withValues(alpha: enabled ? .72 : .28),
@@ -3006,7 +3091,6 @@ class _ChatInputBarState extends State<ChatInputBar>
     final canSaveAudio =
         recognizer is! SystemAsrOptions && _modelAcceptsAudio(settings);
     if (_composerLocked ||
-        widget.loading ||
         _ownsVoiceSession ||
         asr == null ||
         asr.isActive ||
@@ -6050,10 +6134,236 @@ class _ChatInputBarState extends State<ChatInputBar>
     final bool isMobileLayout =
         MediaQuery.sizeOf(context).width < AppBreakpoints.tablet;
     final isDesktop = PlatformUtils.isDesktopTarget;
+    // AI Pilot（0.2.10）：单行圆角胶囊只在手机上用；桌面平台（含窄窗口）沿用原来的两行布局
+    final bool capsuleLayout = isMobileLayout && !isDesktop;
     final editorFontSize = isDesktop ? 14 * settings.chatFontScale : 15.0;
     final expandedLayout = _expandedLayout;
+    // AI Pilot（0.2.10）：手机上单行圆角胶囊（更圆的角）
+    final composerRadius = capsuleLayout ? 26.0 : 20.0;
     if (!expandedLayout) _scheduleExpandCheck();
     _hostDrawer = InteractiveDrawer.maybeControllerOf(context);
+
+    // 0.2.10：输入区（编辑框 + 按住说话层 + 展开按钮）。手机单行胶囊和宽屏原来的两行布局共用。
+    Widget buildEditorStack({required bool capsule}) {
+      return Stack(
+        key: _textAreaKey,
+        fit: expandedLayout ? StackFit.expand : StackFit.loose,
+        children: [
+            _buildPaddedEditor(
+              padding: EdgeInsetsDirectional.fromSTEB(
+                capsule ? 4.0 : AppSpacing.md,
+                capsule
+                    ? 2.0
+                    : (isDesktop
+                          ? AppSpacing.xs
+                          : AppSpacing.xxs),
+                expandedLayout || _canExpand
+                    ? _expandButtonExtent +
+                          AppSpacing.xs
+                    : (capsule ? 4.0 : AppSpacing.md),
+                capsule
+                    ? 2.0
+                    : (isDesktop
+                          ? AppSpacing.sm
+                          : AppSpacing.xs),
+              ),
+              child: Focus(
+                onKeyEvent: _handleKeyEvent,
+                child: Builder(
+                  builder: (ctx) {
+                    // Desktop: show a right-click context menu with paste/cut/copy/select all
+                    // Future<void> _showDesktopContextMenu(Offset globalPos) async {
+                    //   bool isDesktop = false;
+                    //   try { isDesktop = Platform.isMacOS || Platform.isWindows || Platform.isLinux; } catch (_) {}
+                    //   if (!isDesktop) return;
+                    //   // Ensure input has focus so operations apply correctly
+                    //   try { widget.focusNode?.requestFocus(); } catch (_) {}
+                    //
+                    //   final sel = _controller.selection;
+                    //   final hasSelection = sel.isValid && !sel.isCollapsed;
+                    //   final hasText = _controller.text.isNotEmpty;
+                    //
+                    //   final l10n = MaterialLocalizations.of(ctx);
+                    //   await showDesktopContextMenuAt(
+                    //     ctx,
+                    //     globalPosition: globalPos,
+                    //     items: [
+                    //       DesktopContextMenuItem(
+                    //         icon: Lucide.Clipboard,
+                    //         label: l10n.pasteButtonLabel,
+                    //         onTap: () async {
+                    //           await _handlePasteFromClipboard();
+                    //         },
+                    //       ),
+                    //       DesktopContextMenuItem(
+                    //         icon: Lucide.Cut,
+                    //         label: l10n.cutButtonLabel,
+                    //         onTap: () async {
+                    //           final s = _controller.selection;
+                    //           if (s.isValid && !s.isCollapsed) {
+                    //             final text = _controller.text.substring(s.start, s.end);
+                    //             try { await Clipboard.setData(ClipboardData(text: text)); } catch (_) {}
+                    //             final newText = _controller.text.replaceRange(s.start, s.end, '');
+                    //             _controller.value = TextEditingValue(
+                    //               text: newText,
+                    //               selection: TextSelection.collapsed(offset: s.start),
+                    //             );
+                    //             setState(() {});
+                    //           }
+                    //         },
+                    //       ),
+                    //       DesktopContextMenuItem(
+                    //         icon: Lucide.Copy,
+                    //         label: l10n.copyButtonLabel,
+                    //         onTap: () async {
+                    //           final s2 = _controller.selection;
+                    //           if (s2.isValid && !s2.isCollapsed) {
+                    //             final text = _controller.text.substring(s2.start, s2.end);
+                    //             try { await Clipboard.setData(ClipboardData(text: text)); } catch (_) {}
+                    //           }
+                    //         },
+                    //       ),
+                    //       // DesktopContextMenuItem(
+                    //       //   // icon: Lucide.TextSelect,
+                    //       //   label: l10n.selectAllButtonLabel,
+                    //       //   onTap: () {
+                    //       //     if (hasText) {
+                    //       //       _controller.selection = TextSelection(baseOffset: 0, extentOffset: _controller.text.length);
+                    //       //       setState(() {});
+                    //       //     }
+                    //       //   },
+                    //       // ),
+                    //     ],
+                    //   );
+                    // }
+
+                    final enterToSend = context
+                        .watch<SettingsProvider>()
+                        .enterToSendOnMobile;
+                    return GestureDetector(
+                      behavior: HitTestBehavior
+                          .deferToChild,
+                      // onSecondaryTapDown: (details) {
+                      //   // _showDesktopContextMenu(details.globalPosition);
+                      // },
+                      child: LongMessageEditor(
+                        key: _longEditorKey,
+                        controller: _controller,
+                        focusNode: widget.focusNode,
+                        onChanged: _onTextChanged,
+                        contentInsertionConfiguration:
+                            ContentInsertionConfiguration(
+                              onContentInserted:
+                                  _handleInsertedContent,
+                              allowedMimeTypes:
+                                  const [
+                                    'image/png',
+                                    'image/jpeg',
+                                    'image/jpg',
+                                    'image/gif',
+                                    'image/webp',
+                                  ],
+                            ),
+                        readOnly:
+                            _composerLocked ||
+                            _ownsVoiceSession,
+                        minLines: expandedLayout
+                            ? null
+                            : 1,
+                        maxLines: expandedLayout
+                            ? null
+                            : _collapsedMaxLines,
+                        expands: expandedLayout,
+                        // On mobile, optionally show "Send" on the return key and submit on tap.
+                        // Still keep multiline so pasted text preserves line breaks.
+                        textInputAction: enterToSend
+                            ? TextInputAction.send
+                            : TextInputAction.newline,
+                        onSubmitted: enterToSend
+                            ? (_) => unawaited(
+                                _handleSend(),
+                              )
+                            : null,
+                        // Custom context menu: use instance method to avoid flickering
+                        // caused by recreating the callback on every build.
+                        // See: https://github.com/flutter/flutter/issues/150551
+                        contextMenuBuilder:
+                            _buildMessageContextMenu,
+                        onKeyEvent: _handleKeyEvent,
+                        autofocus: false,
+                        decoration: InputDecoration(
+                          hintText: _hint(context),
+                          hintFadeDuration:
+                              Duration.zero,
+                          hintStyle: TextStyle(
+                            color: theme
+                                .colorScheme
+                                .onSurface
+                                .withValues(
+                                  alpha: 0.45,
+                                ),
+                          ),
+                          border: InputBorder.none,
+                          contentPadding:
+                              const EdgeInsets.symmetric(
+                                vertical: 2,
+                              ),
+                        ),
+                        style: TextStyle(
+                          color: theme
+                              .colorScheme
+                              .onSurface,
+                          fontSize: editorFontSize,
+                        ),
+                        cursorColor:
+                            theme.colorScheme.primary,
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ),
+            if (holdLayer)
+              Positioned.fill(
+                child: _buildHoldLayer(),
+              ),
+            if (expandedLayout || _canExpand)
+              PositionedDirectional(
+                top: 2,
+                end: 6,
+                // Inside both editors' tap regions, so
+                // a non-touch pointer (mouse,
+                // trackpad, stylus) or any desktop
+                // click here is not a "tap outside"
+                // that drops focus and bounces the
+                // keyboard.
+                child: CodeEditorTapRegion(
+                  child: TextFieldTapRegion(
+                    child: IosIconButton(
+                      icon: _isExpanded
+                          ? Lucide.Minimize2
+                          : Lucide.Maximize2,
+                      size: 16,
+                      color: theme
+                          .colorScheme
+                          .onSurface
+                          .withValues(alpha: 0.45),
+                      tooltip: _isExpanded
+                          ? AppLocalizations.of(
+                              context,
+                            )!.chatInputBarCollapse
+                          : AppLocalizations.of(
+                              context,
+                            )!.chatInputBarExpand,
+                      onTap: () =>
+                          _setExpanded(!_isExpanded),
+                    ),
+                  ),
+                ),
+              ),
+        ],
+      );
+    }
 
     return PopScope(
       canPop: !_isExpanded,
@@ -6148,14 +6458,14 @@ class _ChatInputBarState extends State<ChatInputBar>
                       expandedLayout,
                       ClipRRect(
                         key: _composerKey,
-                        borderRadius: BorderRadius.circular(20),
+                        borderRadius: BorderRadius.circular(composerRadius),
                         child: BackdropFilter(
                           filter: ui.ImageFilter.blur(sigmaX: 14, sigmaY: 14),
                           child: Container(
                             decoration: BoxDecoration(
                               // Translucent background over blurred content
                               color: inputFillColor,
-                              borderRadius: BorderRadius.circular(20),
+                              borderRadius: BorderRadius.circular(composerRadius),
                               // Use previous gray border for better contrast on white
                               border: Border.all(
                                 color: isDark
@@ -6294,231 +6604,67 @@ class _ChatInputBarState extends State<ChatInputBar>
                                     context,
                                     isDark,
                                   ),
-                                // Input field with expand/collapse button. The
-                                // collapsed field may shrink when the host is short;
-                                // the expanded one takes every spare pixel.
-                                Flexible(
-                                  fit: expandedLayout
-                                      ? FlexFit.tight
-                                      : FlexFit.loose,
-                                  child: Stack(
-                                    key: _textAreaKey,
+                                if (capsuleLayout)
+                                  Flexible(
                                     fit: expandedLayout
-                                        ? StackFit.expand
-                                        : StackFit.loose,
-                                    children: [
-                                      _buildPaddedEditor(
-                                        padding: EdgeInsetsDirectional.fromSTEB(
-                                          AppSpacing.md,
-                                          isDesktop
-                                              ? AppSpacing.xs
-                                              : AppSpacing.xxs,
-                                          expandedLayout || _canExpand
-                                              ? _expandButtonExtent +
-                                                    AppSpacing.xs
-                                              : AppSpacing.md,
-                                          isDesktop
-                                              ? AppSpacing.sm
-                                              : AppSpacing.xs,
+                                        ? FlexFit.tight
+                                        : FlexFit.loose,
+                                    child: Listener(
+                                      onPointerMove: _voiceMove,
+                                      onPointerUp: _voiceRelease,
+                                      onPointerCancel: _voiceRelease,
+                                      child: AnimatedSwitcher(
+                                        duration: const Duration(
+                                          milliseconds: 260,
                                         ),
-                                        child: Focus(
-                                          onKeyEvent: _handleKeyEvent,
-                                          child: Builder(
-                                            builder: (ctx) {
-                                              // Desktop: show a right-click context menu with paste/cut/copy/select all
-                                              // Future<void> _showDesktopContextMenu(Offset globalPos) async {
-                                              //   bool isDesktop = false;
-                                              //   try { isDesktop = Platform.isMacOS || Platform.isWindows || Platform.isLinux; } catch (_) {}
-                                              //   if (!isDesktop) return;
-                                              //   // Ensure input has focus so operations apply correctly
-                                              //   try { widget.focusNode?.requestFocus(); } catch (_) {}
-                                              //
-                                              //   final sel = _controller.selection;
-                                              //   final hasSelection = sel.isValid && !sel.isCollapsed;
-                                              //   final hasText = _controller.text.isNotEmpty;
-                                              //
-                                              //   final l10n = MaterialLocalizations.of(ctx);
-                                              //   await showDesktopContextMenuAt(
-                                              //     ctx,
-                                              //     globalPosition: globalPos,
-                                              //     items: [
-                                              //       DesktopContextMenuItem(
-                                              //         icon: Lucide.Clipboard,
-                                              //         label: l10n.pasteButtonLabel,
-                                              //         onTap: () async {
-                                              //           await _handlePasteFromClipboard();
-                                              //         },
-                                              //       ),
-                                              //       DesktopContextMenuItem(
-                                              //         icon: Lucide.Cut,
-                                              //         label: l10n.cutButtonLabel,
-                                              //         onTap: () async {
-                                              //           final s = _controller.selection;
-                                              //           if (s.isValid && !s.isCollapsed) {
-                                              //             final text = _controller.text.substring(s.start, s.end);
-                                              //             try { await Clipboard.setData(ClipboardData(text: text)); } catch (_) {}
-                                              //             final newText = _controller.text.replaceRange(s.start, s.end, '');
-                                              //             _controller.value = TextEditingValue(
-                                              //               text: newText,
-                                              //               selection: TextSelection.collapsed(offset: s.start),
-                                              //             );
-                                              //             setState(() {});
-                                              //           }
-                                              //         },
-                                              //       ),
-                                              //       DesktopContextMenuItem(
-                                              //         icon: Lucide.Copy,
-                                              //         label: l10n.copyButtonLabel,
-                                              //         onTap: () async {
-                                              //           final s2 = _controller.selection;
-                                              //           if (s2.isValid && !s2.isCollapsed) {
-                                              //             final text = _controller.text.substring(s2.start, s2.end);
-                                              //             try { await Clipboard.setData(ClipboardData(text: text)); } catch (_) {}
-                                              //           }
-                                              //         },
-                                              //       ),
-                                              //       // DesktopContextMenuItem(
-                                              //       //   // icon: Lucide.TextSelect,
-                                              //       //   label: l10n.selectAllButtonLabel,
-                                              //       //   onTap: () {
-                                              //       //     if (hasText) {
-                                              //       //       _controller.selection = TextSelection(baseOffset: 0, extentOffset: _controller.text.length);
-                                              //       //       setState(() {});
-                                              //       //     }
-                                              //       //   },
-                                              //       // ),
-                                              //     ],
-                                              //   );
-                                              // }
-
-                                              final enterToSend = context
-                                                  .watch<SettingsProvider>()
-                                                  .enterToSendOnMobile;
-                                              return GestureDetector(
-                                                behavior: HitTestBehavior
-                                                    .deferToChild,
-                                                // onSecondaryTapDown: (details) {
-                                                //   // _showDesktopContextMenu(details.globalPosition);
-                                                // },
-                                                child: LongMessageEditor(
-                                                  key: _longEditorKey,
-                                                  controller: _controller,
-                                                  focusNode: widget.focusNode,
-                                                  onChanged: _onTextChanged,
-                                                  contentInsertionConfiguration:
-                                                      ContentInsertionConfiguration(
-                                                        onContentInserted:
-                                                            _handleInsertedContent,
-                                                        allowedMimeTypes:
-                                                            const [
-                                                              'image/png',
-                                                              'image/jpeg',
-                                                              'image/jpg',
-                                                              'image/gif',
-                                                              'image/webp',
-                                                            ],
-                                                      ),
-                                                  readOnly:
-                                                      _composerLocked ||
-                                                      _ownsVoiceSession,
-                                                  minLines: expandedLayout
-                                                      ? null
-                                                      : 1,
-                                                  maxLines: expandedLayout
-                                                      ? null
-                                                      : _collapsedMaxLines,
-                                                  expands: expandedLayout,
-                                                  // On mobile, optionally show "Send" on the return key and submit on tap.
-                                                  // Still keep multiline so pasted text preserves line breaks.
-                                                  textInputAction: enterToSend
-                                                      ? TextInputAction.send
-                                                      : TextInputAction.newline,
-                                                  onSubmitted: enterToSend
-                                                      ? (_) => unawaited(
-                                                          _handleSend(),
-                                                        )
-                                                      : null,
-                                                  // Custom context menu: use instance method to avoid flickering
-                                                  // caused by recreating the callback on every build.
-                                                  // See: https://github.com/flutter/flutter/issues/150551
-                                                  contextMenuBuilder:
-                                                      _buildMessageContextMenu,
-                                                  onKeyEvent: _handleKeyEvent,
-                                                  autofocus: false,
-                                                  decoration: InputDecoration(
-                                                    hintText: _hint(context),
-                                                    hintFadeDuration:
-                                                        Duration.zero,
-                                                    hintStyle: TextStyle(
-                                                      color: theme
-                                                          .colorScheme
-                                                          .onSurface
-                                                          .withValues(
-                                                            alpha: 0.45,
-                                                          ),
-                                                    ),
-                                                    border: InputBorder.none,
-                                                    contentPadding:
-                                                        const EdgeInsets.symmetric(
-                                                          vertical: 2,
-                                                        ),
-                                                  ),
-                                                  style: TextStyle(
-                                                    color: theme
-                                                        .colorScheme
-                                                        .onSurface,
-                                                    fontSize: editorFontSize,
-                                                  ),
-                                                  cursorColor:
-                                                      theme.colorScheme.primary,
-                                                ),
-                                              );
-                                            },
-                                          ),
-                                        ),
-                                      ),
-                                      if (holdLayer)
-                                        Positioned.fill(
-                                          child: _buildHoldLayer(),
-                                        ),
-                                      if (expandedLayout || _canExpand)
-                                        PositionedDirectional(
-                                          top: 2,
-                                          end: 6,
-                                          // Inside both editors' tap regions, so
-                                          // a non-touch pointer (mouse,
-                                          // trackpad, stylus) or any desktop
-                                          // click here is not a "tap outside"
-                                          // that drops focus and bounces the
-                                          // keyboard.
-                                          child: CodeEditorTapRegion(
-                                            child: TextFieldTapRegion(
-                                              child: IosIconButton(
-                                                icon: _isExpanded
-                                                    ? Lucide.Minimize2
-                                                    : Lucide.Maximize2,
-                                                size: 16,
-                                                color: theme
-                                                    .colorScheme
-                                                    .onSurface
-                                                    .withValues(alpha: 0.45),
-                                                tooltip: _isExpanded
-                                                    ? AppLocalizations.of(
-                                                        context,
-                                                      )!.chatInputBarCollapse
-                                                    : AppLocalizations.of(
-                                                        context,
-                                                      )!.chatInputBarExpand,
-                                                onTap: () =>
-                                                    _setExpanded(!_isExpanded),
-                                              ),
+                                        switchInCurve: Curves.easeOutCubic,
+                                        switchOutCurve: Curves.easeInCubic,
+                                        transitionBuilder: (child, anim) =>
+                                            FadeTransition(
+                                              opacity: anim,
+                                              child: child,
                                             ),
-                                          ),
-                                        ),
-                                    ],
+                                        // 0.2.10：输入框那层带 GlobalKey（_textAreaKey），新旧两个
+                                        // 胶囊不能同时在树里，否则 GlobalKey 重复；只留新进来的那个。
+                                        layoutBuilder: (current, previous) =>
+                                            Stack(
+                                              alignment: Alignment.center,
+                                              children: [?current],
+                                            ),
+                                        child: _ownsVoiceSession
+                                            ? Padding(
+                                                padding:
+                                                    const EdgeInsets.fromLTRB(
+                                                      AppSpacing.xs,
+                                                      0,
+                                                      AppSpacing.xs,
+                                                      AppSpacing.xs,
+                                                    ),
+                                                child: _buildVoiceRecordingRow(
+                                                  context,
+                                                  theme,
+                                                ),
+                                              )
+                                            : _buildCapsuleRow(
+                                                context,
+                                                theme,
+                                                editor: buildEditorStack(
+                                                  capsule: true,
+                                                ),
+                                                showVoiceInput: showVoiceInput,
+                                              ),
+                                      ),
+                                    ),
+                                  )
+                                else
+                                  Flexible(
+                                    fit: expandedLayout
+                                        ? FlexFit.tight
+                                        : FlexFit.loose,
+                                    child: buildEditorStack(capsule: false),
                                   ),
-                                ),
-                                // Bottom buttons row (no divider)
+                                // Bottom buttons row (no divider)（宽屏 / 平板 / 桌面沿用原来的两行布局）
+                                if (!capsuleLayout)
                                 Padding(
                                   padding: const EdgeInsets.fromLTRB(
                                     AppSpacing.xs,
