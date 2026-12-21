@@ -584,6 +584,72 @@ void main() {
       await t.onResumed();
       expect(platform.events, ['heartbeat']);
     });
+
+    test('手动检查：10 秒内再点不重复发请求，也不会把上一次的失败说成“已是最新”', () async {
+      final t = await start();
+      platform.offline = true;
+      expect(await t.check(), isFalse);
+      expect(t.lastCheckError, isNotNull);
+      // 10 秒窗口内再点：不发请求，返回上一次的真实结果（失败）
+      expect(await t.check(), isFalse);
+      expect(platform.bodies, isEmpty);
+      expect(t.lastCheckError, isNotNull);
+      // 过了 10 秒再点：真的发请求；成功后清掉失败原因
+      platform.offline = false;
+      advance(const Duration(seconds: 11));
+      expect(await t.check(), isTrue);
+      expect(platform.events, ['check']);
+      expect(t.lastCheckError, isNull);
+      // 成功后窗口内再点：不发请求，返回成功
+      expect(await t.check(), isTrue);
+      expect(platform.events, ['check']);
+    });
+
+    test('手动检查失败的原因：没网 / 服务器出错 / 平台不支持', () async {
+      final t = await start();
+      env.net = 'none';
+      platform.offline = true;
+      expect(await t.check(), isFalse);
+      expect(t.lastCheckError, '没有网络连接');
+      env.net = 'wifi';
+      platform.offline = false;
+      advance(const Duration(seconds: 11));
+      platform.status = 503;
+      expect(await t.check(), isFalse);
+      expect(t.lastCheckError, contains('服务器'));
+      advance(const Duration(seconds: 11));
+      platform.status = 404;
+      expect(await t.check(), isFalse);
+      expect(t.lastCheckError, contains('不支持'));
+      advance(const Duration(seconds: 11));
+      platform.status = 200;
+      expect(await t.check(), isTrue);
+      expect(t.lastCheckError, isNull);
+    });
+
+    test('手动检查不受自动上报退避影响', () async {
+      final t = await start();
+      platform.status = 500;
+      await t.reportStart(); // 失败一次，自动上报要退避 5 分钟
+      platform.status = 200;
+      expect(await t.check(), isTrue);
+      expect(platform.events, ['start', 'check']);
+    });
+
+    test('重启后 10 秒内点检查更新：不发请求，也不冒充“已是最新”', () async {
+      final t = await start();
+      platform.offline = true;
+      expect(await t.check(), isFalse);
+      // 10 秒内重启（存储里的 last_check_ms 还在）
+      advance(const Duration(seconds: 3));
+      platform.offline = false;
+      final again = await start();
+      expect(await again.check(), isFalse);
+      expect(platform.bodies, isEmpty);
+      advance(const Duration(seconds: 8));
+      expect(await again.check(), isTrue);
+      expect(platform.events, ['check']);
+    });
   });
 
   group('“发送使用情况”开关', () {

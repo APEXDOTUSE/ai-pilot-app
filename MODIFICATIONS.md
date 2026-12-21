@@ -9,7 +9,7 @@ this file states which files were modified and when.
 
 - 上游基线 / Upstream base: Kelivo commit `fe41aaf5fd54e17a6c1727ba65f3dbeb803daac2` (2026-11-22, after v1.3.7+89)
 - 修改时间 / Modification period: 2026-11-25 – 2026-12-21
-- 对应版本 / Corresponds to: AI Pilot Android 0.2.10 (pubspec `0.2.10+24`, versionCode 2024)
+- 对应版本 / Corresponds to: AI Pilot Android 0.2.11 (pubspec `0.2.11+25`, versionCode 2025)
 - 修改方 / Modified by: AI Pilot (claude-gpt.cc)
 
 被修改的上游源码文件，第一行（XML 文件在声明之后）都加了一行注释说明“此文件由 Kelivo 修改而来”；
@@ -31,6 +31,7 @@ the lists below are authoritative.
 - 0.2.9：内置生图工具 `image_gen`（账号有 GPT 分组时声明，由模型按需调用，结果返回给模型；删除旧的按关键词拦截并二次确认的生图请求路径）；Pilot 配置新增号池额度卡片（只读、公开接口）、“对比回答”样式与“后台运行”开关；常见失败（余额、密钥、网络、分组权限）给出中文说明；思考卡片中文耗时并记住展开/折叠；空回复提示，接收超时与空回复计入错误统计。
 - 0.2.9：按住说话按微信安卓方式改版（固定位置的取消/转文字目标、松手与取消过渡、太短提示、60 秒上限、触感）；对比回答卡片旁快捷切换、展开/收起不跳动；手机上 Claude 可选带 `claude_code_only` 标记的 Anthropic 分组（分组清单标注需开启“Claude Code 模拟”，默认仍优先不带此标记的分组）。
 - 0.2.10：思考过程默认不显示（设置 → Pilot 配置 → Claude 请求里的“显示思考过程”开关，默认关），首次遇到思考内容时提示一次、可一键开启；开启后思考卡片默认折叠成一行（“思考了 N 秒”），点一下展开、再点折叠。手机输入栏改为单行圆角胶囊（附件、输入、麦克风、发送），会话标题栏显示「模型名 · 强度 ▾」，点开面板可选模型和该模型支持的全部思考强度档位；长按整行输入区进入按住说话；AI 生成中也能语音输入、键盘输入并排队发送。
+- 0.2.11：手机输入栏去掉麦克风按钮，长按输入框即可按住说话；按住说话改成微信式浮层（主题主色大气泡实时显示识别文字、底部“取消 / 编辑”胶囊和白色声波圆），松手取消时文字碎裂消散；修复设置里手动“检查更新”误报“已是最新”以及失败没有提示的问题。
 - 去掉对上游作者和第三方服务器的连接（更新检查、内置服务商、内置搜索、模型资料联网更新、在线字体等），去掉 `mobile_scanner` 依赖。
 - 用 `AipFeatures` 开关收起工作区、MCP、工具、技能、搜索、备份、记忆等功能（代码保留）。
 - 更换应用名、包名（`cc.claudegpt.aipilot`，Kotlin/Java 源码目录随之从 `com/psyche/kelivo` 移到 `cc/claudegpt/aipilot`）、图标、启动画面和安卓权限清单。
@@ -47,6 +48,7 @@ messages for common failures, Chinese thinking-card timers, an empty-reply notic
 hold-to-talk input, a quick layout toggle for answer comparison, and lets Claude use
 `claude_code_only` Anthropic groups (labeled as needing "Claude Code simulation");
 0.2.10 hides the thinking process by default (a one-time prompt can enable it; when enabled, thinking is collapsed to one line), replaces the phone input bar with a single rounded capsule row, shows model and thinking strength in the title bar with a picker panel listing all supported strength levels, lets the whole input row start hold-to-talk, and allows voice/text input and queued sending while a reply is streaming;
+0.2.11 removes the microphone button from the phone input bar (long-press the input box to talk), redesigns hold-to-talk as a WeChat-style overlay (large theme-colored bubble with live recognized text, "Cancel / Edit" pills and a white sound-wave circle at the bottom) with a shatter effect when a recording is cancelled, and fixes the manual "Check for updates" in settings (no more false "already up to date" and a message when the check fails);
 removes connections to upstream and third-party servers; hides several features behind `AipFeatures`; renames the app, package and
 icons; disables the LICM compiler pass to work around a Dart AOT crash.
 

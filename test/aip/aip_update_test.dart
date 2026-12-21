@@ -8,6 +8,7 @@ import 'package:Kelivo/aip/aip_telemetry.dart';
 import 'package:Kelivo/aip/aip_session.dart';
 import 'package:Kelivo/aip/aip_update.dart';
 import 'package:Kelivo/aip/pages/aip_update_ui.dart';
+import 'package:Kelivo/shared/widgets/snackbar.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -83,6 +84,8 @@ class _Server {
   String? redirectTo;
   Uint8List? serve; // 实际发出去的内容（默认就是 apk）
   Completer<void>? gate; // 不为空时，发完第一块就等它
+  Completer<void>? postGate; // 不为空时，上报请求等它放行才回
+  int postStatus = 200;
 
   Map<String, dynamic> offer({bool mandatory = false, int code = 2008}) => {
     'version': '0.1.7',
@@ -132,6 +135,18 @@ class _Server {
     if (req.method == 'POST') {
       final j = jsonDecode(await body.bytesToString()) as Map<String, dynamic>;
       pings.add(j);
+      final pg = postGate;
+      if (pg != null) {
+        postGate = null;
+        await pg.future;
+      }
+      if (postStatus != 200) {
+        return http.StreamedResponse(
+          Stream.value(utf8.encode('{"error":"x"}')),
+          postStatus,
+          headers: {'content-type': 'application/json'},
+        );
+      }
       return http.StreamedResponse(
         Stream.value(
           utf8.encode(
@@ -790,6 +805,187 @@ void main() {
       await tester.pump();
       expect(r.device.settingsOpened, 1);
       aipUpdateBrand = '';
+    });
+
+    // 设置页 / 关于页的“检查更新”入口：同一个函数 aipCheckForUpdate。
+    Widget appWithCheck(GlobalKey<NavigatorState> nav) => MaterialApp(
+      navigatorKey: nav,
+      builder: (context, child) =>
+          AppSnackBarOverlay(child: AipUpdateGate(navigatorKey: nav, child: child!)),
+      home: Scaffold(
+        body: Builder(
+          builder: (ctx) => Column(
+            children: [
+              const Text('聊天界面'),
+              const AipUpdateBadge(),
+              TextButton(
+                onPressed: () => aipCheckForUpdate(ctx),
+                child: const Text('点我检查'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    List<String> toasts() => AppSnackBarManager()
+        .activeToasts
+        .map((e) => e.notification.message)
+        .toList();
+
+    /// 提示框里的标题（首页上的 AipUpdateBadge 也写着“有新版本 x”，所以限定在 Dialog 里找）。
+    Finder dialogTitle() => find.descendant(
+      of: find.byType(Dialog),
+      matching: find.text('有新版本 0.1.7'),
+    );
+
+    /// 提示条走完收起动画；它们是在 runAsync 里弹出的，计时器在真实时钟里，这里手动收起。
+    Future<void> drainToasts(WidgetTester tester) async {
+      AppSnackBarManager().dismissAll();
+      await tester.pump(); // 收起动画的 ticker 起步
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+
+    testWidgets('手动检查：检查中显示“正在检查…”，有新版本只弹一次提示框', (tester) async {
+      final r = _Rig(tmp);
+      r.server.update = r.server.offer();
+      await tester.runAsync(() async {
+        await r.boot(check: false);
+        await r.telemetry.setUserEnabled(false);
+      });
+      AipUpdater.holder.value = r.updater;
+      await tester.pumpWidget(appWithCheck(GlobalKey<NavigatorState>()));
+      await tester.pump();
+      expect(find.text('正在检查…'), findsNothing);
+
+      final hold = Completer<void>();
+      r.server.postGate = hold;
+      // 手动检查的请求链在 runAsync 的真实时钟里跑
+      await tester.runAsync(() async {
+        await tester.tap(find.text('点我检查'));
+        final until = DateTime.now().add(const Duration(seconds: 2));
+        while (r.server.pings.isEmpty && DateTime.now().isBefore(until)) {
+          await Future<void>.delayed(const Duration(milliseconds: 2));
+        }
+      });
+      await tester.pump();
+      // 请求真的发出去了，等平台答复；这时显示“正在检查…”
+      expect(
+        r.server.pings.where((p) => p['event'] == 'check'),
+        hasLength(1),
+      );
+      expect(find.text('正在检查…'), findsOneWidget);
+      // 检查中再点不会重复发
+      await tester.runAsync(() async {
+        await tester.tap(find.text('点我检查'));
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      });
+      await tester.pump();
+      expect(
+        r.server.pings.where((p) => p['event'] == 'check'),
+        hasLength(1),
+      );
+
+      hold.complete();
+      await tester.pump();
+      await tester.runAsync(() => r.settle());
+      await tester.pumpAndSettle();
+      expect(find.text('正在检查…'), findsNothing);
+      // 只弹一个提示框（自动提示和手动检查不叠两个）
+      expect(dialogTitle(), findsOneWidget);
+      expect(toasts(), isEmpty);
+      expect(tester.takeException(), isNull);
+      // 关掉提示框（手动检查的入口在提示框关掉后才结束）
+      await tester.tap(find.text('以后再说'));
+      await tester.pumpAndSettle();
+      expect(dialogTitle(), findsNothing);
+      await drainToasts(tester);
+    });
+
+    testWidgets('手动检查不受“以后再说”和“本次已提示”限制，有新版本照样打开提示框', (tester) async {
+      final r = _Rig(tmp);
+      r.server.update = r.server.offer();
+      await tester.runAsync(() async {
+        await r.boot();
+        await r.telemetry.setUserEnabled(false);
+      });
+      AipUpdater.holder.value = r.updater;
+      await tester.pumpWidget(appWithCheck(GlobalKey<NavigatorState>()));
+      await tester.pumpAndSettle();
+      // 启动后自动弹过一次
+      expect(dialogTitle(), findsOneWidget);
+      await tester.tap(find.text('以后再说'));
+      await tester.pumpAndSettle();
+      expect(r.updater.snoozed, isTrue);
+      expect(r.updater.shouldPrompt, isFalse);
+      r.updater.markPrompted();
+
+      r.clock = r.clock.add(const Duration(seconds: 11));
+      await tester.runAsync(() async {
+        await tester.tap(find.text('点我检查'));
+      });
+      await tester.runAsync(() => r.settle());
+      await tester.pumpAndSettle();
+      // 手动点：仍然打开提示框，而且只开一个
+      expect(dialogTitle(), findsOneWidget);
+      // 启动时查过一次，这次又真的发了一次请求
+      expect(
+        r.server.pings.where((p) => p['event'] == 'check'),
+        hasLength(2),
+      );
+      await tester.tap(find.text('以后再说'));
+      await tester.pumpAndSettle();
+      expect(dialogTitle(), findsNothing);
+      await drainToasts(tester);
+    });
+
+    testWidgets('手动检查：没有新版本时提示“已是最新版本”，不弹提示框', (tester) async {
+      final r = _Rig(tmp);
+      r.server.update = null;
+      await tester.runAsync(() async {
+        await r.boot(check: false);
+        await r.telemetry.setUserEnabled(false);
+      });
+      AipUpdater.holder.value = r.updater;
+      await tester.pumpWidget(appWithCheck(GlobalKey<NavigatorState>()));
+      await tester.pump();
+      await tester.runAsync(() async {
+        await tester.tap(find.text('点我检查'));
+      });
+      await tester.runAsync(() => r.settle());
+      await tester.pumpAndSettle();
+      expect(toasts(), ['已是最新版本。']);
+      expect(find.textContaining('有新版本'), findsNothing);
+      await drainToasts(tester);
+    });
+
+    testWidgets('手动检查失败：说明原因，不拿旧候选冒充结果', (tester) async {
+      final r = _Rig(tmp);
+      r.server.update = r.server.offer();
+      await tester.runAsync(() async {
+        await r.boot();
+        await r.telemetry.setUserEnabled(false);
+      });
+      AipUpdater.holder.value = r.updater;
+      await tester.pumpWidget(appWithCheck(GlobalKey<NavigatorState>()));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('以后再说'));
+      await tester.pumpAndSettle();
+      r.updater.markPrompted();
+
+      r.server.postStatus = 500;
+      r.clock = r.clock.add(const Duration(seconds: 11));
+      await tester.runAsync(() async {
+        await tester.tap(find.text('点我检查'));
+      });
+      await tester.runAsync(() => r.settle());
+      await tester.pumpAndSettle();
+      expect(dialogTitle(), findsNothing);
+      expect(toasts(), hasLength(1));
+      expect(toasts().single, contains('暂时无法检查更新'));
+      expect(toasts().single, contains('服务器'));
+      await drainToasts(tester);
     });
   });
 }

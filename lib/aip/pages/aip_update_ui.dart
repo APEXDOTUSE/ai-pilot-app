@@ -302,7 +302,11 @@ Future<void> showAipUpdateDialog(BuildContext context, AipUpdater updater) {
 /// 这台手机的品牌（由 AipUpdateBinding 填好）。
 String aipUpdateBrand = '';
 
-/// 设置里的“检查更新”。
+/// 手动“检查更新”正在进行：这期间不让 [AipUpdateGate] 再自动弹一次提示框（否则会叠两个）。
+bool _manualCheckOpen = false;
+
+/// 设置里的“检查更新”。手动检查不看“以后再说”和“本次已提示”，
+/// 有候选版本就打开提示框；没查成时说清楚原因。
 Future<void> aipCheckForUpdate(BuildContext context) async {
   final updater = AipUpdater.instance;
   if (updater == null) {
@@ -313,18 +317,35 @@ Future<void> aipCheckForUpdate(BuildContext context) async {
     );
     return;
   }
-  final ok = await updater.check();
-  if (!context.mounted) return;
-  if (updater.candidate != null) {
-    // 强制更新由整屏页面接手，这里不再叠一层
-    if (!updater.blocking) await showAipUpdateDialog(context, updater);
-    return;
+  if (_manualCheckOpen) return;
+  _manualCheckOpen = true;
+  try {
+    final ok = await updater.check();
+    if (!context.mounted) return;
+    if (!ok) {
+      // 强制更新整屏已经挡着时不再叠提示；否则说清楚没查成的原因
+      if (updater.blocking) return;
+      final why = updater.checkError;
+      showAppSnackBar(
+        context,
+        message: why == null ? '暂时无法检查更新，请稍后再试。' : '暂时无法检查更新：$why。',
+        type: NotificationType.warning,
+      );
+      return;
+    }
+    if (updater.candidate != null) {
+      // 强制更新由整屏页面接手，这里不再叠一层
+      if (!updater.blocking) await showAipUpdateDialog(context, updater);
+      return;
+    }
+    showAppSnackBar(
+      context,
+      message: '已是最新版本。',
+      type: NotificationType.success,
+    );
+  } finally {
+    _manualCheckOpen = false;
   }
-  showAppSnackBar(
-    context,
-    message: ok ? '已是最新版本。' : '暂时无法检查更新，请稍后再试。',
-    type: ok ? NotificationType.success : NotificationType.warning,
-  );
 }
 
 /// “检查更新”那一行右边的小字：有新版本时显示版本号。
@@ -340,9 +361,32 @@ class AipUpdateBadge extends StatelessWidget {
         return ListenableBuilder(
           listenable: updater,
           builder: (context, _) {
+            final cs = Theme.of(context).colorScheme;
+            if (updater.checking) {
+              return Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SizedBox(
+                    width: 12,
+                    height: 12,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 1.8,
+                      color: cs.onSurface.withValues(alpha: 0.6),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    '正在检查…',
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: cs.onSurface.withValues(alpha: 0.6),
+                    ),
+                  ),
+                ],
+              );
+            }
             final c = updater.candidate;
             if (c == null) return const SizedBox.shrink();
-            final cs = Theme.of(context).colorScheme;
             return Text(
               '有新版本 ${c.version}',
               style: TextStyle(fontSize: 13, color: cs.primary),
@@ -402,6 +446,8 @@ class _AipUpdateGateState extends State<AipUpdateGate> {
   void _onChanged() {
     if (!mounted) return;
     setState(() {});
+    // 手动“检查更新”自己会打开提示框，这里不再叠一个
+    if (_manualCheckOpen) return;
     final u = _updater;
     if (u == null || u.blocking || _dialogOpen) return;
     final wantsAttention =

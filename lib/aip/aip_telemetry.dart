@@ -208,6 +208,9 @@ class AipTelemetry extends ChangeNotifier {
   final List<Map<String, dynamic>> _queue = <Map<String, dynamic>>[];
   int _lastOkMs = 0;
   int _lastCheckMs = 0;
+  // 最近一次“检查更新”（手动或自动精简 check）的真实结果和失败原因，只放在内存里。
+  bool _lastCheckOk = false;
+  String? _lastCheckError;
   int _failCount = 0;
   int _nextAtMs = 0;
   int _disabledUntilMs = 0;
@@ -254,6 +257,9 @@ class AipTelemetry extends ChangeNotifier {
     await _refreshNet();
     return _net;
   }
+
+  /// 最近一次检查更新失败的原因（给人看的短句）；最近一次成功时为空。
+  String? get lastCheckError => _lastCheckError;
 
   /// 最近一次上报成功的时间；从没成功过为空。
   DateTime? get lastOkAt =>
@@ -741,7 +747,7 @@ class AipTelemetry extends ChangeNotifier {
       if (event != 'error' && now - _lastCheckMs >= _nextPingS * 1000) {
         _lastCheckMs = now;
         if (now >= _disabledUntilMs && now >= _nextAtMs) {
-          await _deliver(_minimalBody());
+          _noteCheck(await _deliver(_minimalBody()));
         }
         await _save();
       }
@@ -825,16 +831,31 @@ class AipTelemetry extends ChangeNotifier {
   /// 用户点“检查更新”。返回这次有没有问到平台。
   Future<bool> check() => _serial(() async {
     final now = _ms;
-    if (now - _lastCheckMs < 10000) return true;
+    // 协议要求 check 至少间隔 10 秒。窗口内不再发请求，但返回上一次检查的真实结果：
+    // 以前这里直接返回 true，上一次失败（或刚重启）时也会显示“已是最新版本”。
+    if (now - _lastCheckMs < 10000) return _lastCheckOk;
     _lastCheckMs = now;
     await _refreshNet();
     final full = _userEnabled && !_platformOff;
     final r = await _deliver(
       full ? _body('check', const <String, dynamic>{}) : _minimalBody(),
     );
+    _noteCheck(r);
     await _save();
     return r == _Outcome.ok;
   });
+
+  /// 记下这次检查更新的结果和失败原因（不持久化）。
+  void _noteCheck(_Outcome r) {
+    _lastCheckOk = r == _Outcome.ok;
+    _lastCheckError = switch (r) {
+      _Outcome.ok => null,
+      _ when _net == 'none' => '没有网络连接',
+      _Outcome.disabled => '平台暂不支持检查更新',
+      _Outcome.dropped => '请求被平台拒绝',
+      _ => '网络或服务器暂时不可用',
+    };
+  }
 
   Future<void> setUserEnabled(bool value) async {
     if (_userEnabled == value) return;

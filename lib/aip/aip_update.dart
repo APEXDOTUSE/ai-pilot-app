@@ -486,9 +486,38 @@ class AipUpdater extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 用户点“检查更新”。返回这次有没有问到平台。
-  Future<bool> check() async {
-    final ok = await _telemetry.check();
+  /// 正在检查更新（设置页/关于页显示“正在检查…”用）。
+  bool _checking = false;
+  bool get checking => _checking;
+  Future<bool>? _checkJob;
+
+  /// 最近一次检查更新失败的原因（给人看的短句）；成功时为空。
+  String? get checkError => _telemetry.lastCheckError;
+
+  /// 用户点“检查更新”。返回这次有没有问到平台（10 秒窗口内返回上一次检查的结果）。
+  /// 手动检查不看“以后再说”和“本次已提示”，也不受自动上报的退避影响。
+  /// 检查进行中再点，共用同一次请求。
+  Future<bool> check() {
+    final running = _checkJob;
+    if (running != null) return running;
+    _checking = true;
+    notifyListeners();
+    final job = _runCheck().whenComplete(() {
+      _checkJob = null;
+      _checking = false;
+      notifyListeners();
+    });
+    _checkJob = job;
+    return job;
+  }
+
+  Future<bool> _runCheck() async {
+    bool ok;
+    try {
+      ok = await _telemetry.check();
+    } catch (_) {
+      ok = false;
+    }
     await _sync();
     return ok;
   }
