@@ -148,6 +148,7 @@ abstract final class AipCompare {
 
   /// 打开开关、或者点“对比”时默认配哪一个：
   ///   当前是 Claude → 默认的 GPT 模型；当前是 GPT → 默认的 Claude 模型；
+  ///   当前是 Grok → 默认的 Claude 模型；
   ///   另一家没有可用的模型（没登录那一家）→ 同一家的下一个；只有一个模型 → null。
   /// [available] 按面板上的顺序给；[preferred] 是“常用”里的（先从这里面挑）。
   static AipModelRef? suggestPartner({
@@ -258,7 +259,7 @@ abstract final class AipCompare {
 
   // ---------------------------------------------------------------- 颜色
 
-  /// 区分两家用的强调色：Claude 偏暖（陶土橙）、GPT 偏冷（青绿）、其他用主题色。
+  /// 区分各家用的强调色：Claude 偏暖（陶土橙）、GPT 偏冷（青绿）、Grok 偏靛紫、其他用主题色。
   /// 只用在标签的描边、名字和状态点上；大面积底色仍然是 App 自己的主题。
   static Color accent(
     AipModelRef model, {
@@ -272,6 +273,9 @@ abstract final class AipCompare {
     }
     if (category.id == AipModelCategories.gpt.id) {
       return dark ? const Color(0xFF38C3A2) : const Color(0xFF0F7F69);
+    }
+    if (category.id == AipModelCategories.grok.id) {
+      return dark ? const Color(0xFFA99BFF) : const Color(0xFF5B4BC4);
     }
     return fallback;
   }

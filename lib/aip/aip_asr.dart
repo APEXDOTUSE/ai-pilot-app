@@ -197,8 +197,10 @@ class AipAsrSession implements CloudAsrSession {
   /// 每隔多久探一次连接还通不通（WebSocket 自带的 ping）。对面在下一次探之前没有回应，
   /// 就当连接已经断了（手机走出 Wi-Fi、切换网络时连接常常是“悄悄”断的，不探就发现不了）：
   /// 录音停下、已经出来的字留着、提示“连接断开”。
-  /// 悄悄断线最晚约 17 秒被发现：探一次 6 秒 + 等回应 6 秒 + 系统关连接时再等对面 5 秒。
-  static const Duration pingInterval = Duration(seconds: 6);
+  /// 0.2.12：6 秒 → 10 秒。网络差时往返动辄好几秒，6 秒就把还活着的连接掐掉，后半句跟着丢；
+  /// 松手后最多等 7 秒的定稿（见输入栏 holdFinalWait），悄悄断线也能在那之前被发现。
+  /// 悄悄断线最晚约 25 秒被发现：探一次 10 秒 + 等回应 10 秒 + 系统关连接时再等对面 5 秒。
+  static const Duration pingInterval = Duration(seconds: 10);
 
   /// 仅测试用：把上面的间隔改短。
   @visibleForTesting
@@ -259,7 +261,8 @@ class AipAsrSession implements CloudAsrSession {
   @override
   Stream<String> get partialTranscripts => _transcripts.stream;
 
-  /// 这次要用的凭证：这台手机专用的 API 密钥（sk- 开头），优先 Claude 那把，没有就用 GPT 那把。
+  /// 这次要用的凭证：这台手机专用的 API 密钥（sk- 开头），优先 Claude 那把，没有就用 GPT 那把，
+  /// 再没有就用 Grok 那把。
   /// 账号登录时 App 已经为本机建好了“AI Pilot · 手机 · Claude · 机型”这一把；密钥登录时就是
   /// 登录用的密钥。语音服务只拿它核验身份和余额，跟识别出来的文字最后发给哪个模型无关。
   /// 不用登录令牌——网关的会话绑定开不开都不影响语音输入。
@@ -272,7 +275,9 @@ class AipAsrSession implements CloudAsrSession {
     }
     final s = session ?? AipSession.instance;
     final claude = s.keyFor(AipApp.claude).trim();
-    return claude.isNotEmpty ? claude : s.keyFor(AipApp.gpt).trim();
+    if (claude.isNotEmpty) return claude;
+    final gpt = s.keyFor(AipApp.gpt).trim();
+    return gpt.isNotEmpty ? gpt : s.keyFor(AipApp.grok).trim();
   }
 
   /// 仅测试用：换掉取凭证的办法（用来试“一把密钥都没有”）。

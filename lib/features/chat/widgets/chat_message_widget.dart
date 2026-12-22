@@ -1,4 +1,4 @@
-// AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-21. See MODIFICATIONS.md.
+// AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-22. See MODIFICATIONS.md.
 import 'package:Kelivo/aip/aip_compare.dart';
 import 'package:Kelivo/aip/aip_config.dart';
 import 'package:Kelivo/aip/aip_thinking.dart';
@@ -2872,23 +2872,19 @@ class _ChatMessageWidgetState extends State<ChatMessageWidget> {
     required bool isUser,
     required Widget child,
   }) {
-    final cs = Theme.of(context).colorScheme;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
     BorderRadius radius = BorderRadius.circular(16);
     final showBubble =
         isUser ||
         context.select<SettingsProvider, bool>(
           (s) => s.assistantBodyBubbleVisible,
         );
+    // 0.2.12（复评 P1-1）：用户气泡默认底色统一由 chatSentBubbleColors 给出——按住说话的识别气泡
+    // 也调它，两边永远是同一个颜色（浅色主色 8% 叠页面底色 / 深色 15%），不再各写一份 0.08 / 0.15。
     return buildSharedChatSurface(
       context,
       borderRadius: radius,
       padding: const EdgeInsets.all(12),
-      defaultColor: isUser
-          ? (isDark
-                ? cs.primary.withValues(alpha: 0.15)
-                : cs.primary.withValues(alpha: 0.08))
-          : null,
+      defaultColor: isUser ? chatSentBubbleColors(context).background : null,
       bare: !showBubble,
       target: isUser
           ? ChatBubbleStyleTarget.user

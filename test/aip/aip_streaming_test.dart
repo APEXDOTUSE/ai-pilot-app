@@ -199,6 +199,18 @@ ProviderConfig _gpt(int port) => ProviderConfig(
   useResponseApi: false,
 );
 
+/// 0.2.12：Grok 走和 GPT 一样的 OpenAI 兼容 /chat/completions 流式。
+ProviderConfig _grok(int port) => ProviderConfig(
+  id: 'Grok',
+  name: 'Grok',
+  enabled: true,
+  apiKey: 'sk-test',
+  baseUrl: 'http://127.0.0.1:$port/v1',
+  providerType: ProviderKind.openai,
+  chatPath: '/chat/completions',
+  useResponseApi: false,
+);
+
 /// 收流：记下每块正文到达的时刻。
 Future<List<(Duration, String)>> _collect(
   ProviderConfig config,
@@ -257,6 +269,14 @@ void _requestLayer() {
     final got = await _collect(_gpt(server.port), 'gpt-6.1-sol');
     _expectIncremental(got);
     expect(server.bodies.single['stream'], isTrue);
+    expect(server.headers.single['accept'], contains('text/event-stream'));
+  });
+
+  test('Grok（/v1/chat/completions）：正文逐块到，不等整段', () async {
+    final got = await _collect(_grok(server.port), 'grok-4.7');
+    _expectIncremental(got);
+    expect(server.bodies.single['stream'], isTrue);
+    expect(server.bodies.single['model'], 'grok-4.7');
     expect(server.headers.single['accept'], contains('text/event-stream'));
   });
 

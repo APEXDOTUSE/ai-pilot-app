@@ -160,7 +160,7 @@ void main() {
       expect(b['app']['version_code'], 2004);
       expect(b['device']['model'], 'Pixel 4 XL');
       expect(b['account'], {'login': 'none', 'user_id': null});
-      expect(b['keys'], {'claude': null, 'gpt': null});
+      expect(b['keys'], {'claude': null, 'gpt': null, 'grok': null});
       expect(b['net'], {'type': 'wifi'});
       expect(b['errors']['total'], 0);
       expect(b['extra'], {'trigger': 'cold', 'prev_exit': 'unknown'});

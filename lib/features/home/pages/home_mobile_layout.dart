@@ -1,4 +1,4 @@
-// AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-21. See MODIFICATIONS.md.
+// AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-22. See MODIFICATIONS.md.
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart'
@@ -93,6 +93,19 @@ class HomeMobileScaffold extends StatelessWidget {
   final PreferredSizeWidget? appBarOverride;
   final Widget body;
 
+  /// AI Pilot（0.2.12）：手机横屏时标题栏收矮（56 → 44），标题和「模型 · 强度」并成一行，
+  /// 把高度让给消息区。只有横屏才这样；竖屏、平板（≥ 900dp，走平板布局）、桌面都不变。
+  static const double landscapeAppBarHeight = 44;
+
+  /// 当前是否手机横屏（[HomeMobileScaffold] 只在 < 900dp 的移动布局里用）。
+  static bool isCompactLandscape(BuildContext context) =>
+      MediaQuery.orientationOf(context) == Orientation.landscape;
+
+  /// 当前移动布局标题栏的实际高度（不含状态栏）：横屏 44，其余 kToolbarHeight。
+  /// 消息区顶部留白 / 查找栏等都用它，和标题栏保持一致。
+  static double appBarHeight(BuildContext context) =>
+      isCompactLandscape(context) ? landscapeAppBarHeight : kToolbarHeight;
+
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
@@ -158,22 +171,65 @@ class HomeMobileScaffold extends StatelessWidget {
         defaultTargetPlatform == TargetPlatform.macOS ||
         defaultTargetPlatform == TargetPlatform.windows ||
         defaultTargetPlatform == TargetPlatform.linux;
+    // AI Pilot（0.2.12）：横屏紧凑标题栏——矮 12dp，标题 + 模型/强度并成一行，头像 28 → 24。
+    final compact = isCompactLandscape(context);
     final useNewAssistantAvatarUx = context
         .watch<SettingsProvider>()
         .useNewAssistantAvatarUx;
+    final hasModel = providerName != null && modelDisplay != null;
+    final modelLabel = hasModel
+        ? AipTitleModelLabel(
+            modelDisplay: modelDisplay!,
+            providerName: providerName!,
+            modelStrengthLabel: modelStrengthLabel,
+            onTap: onSelectModel,
+            color: cs.onSurface.withValues(alpha: 0.6),
+            fontSize: compact ? 12 : 11,
+          )
+        : null;
     final conversationTitle = ConversationTitleBuilder(
       conversationId: conversationId,
       isTemporary: temporaryConversationEnabled,
       builder: (context, title) => AnimatedTextSwap(
         text: title,
+        // 横屏并成一行：标题过长时省略，不换行
+        maxLines: compact ? 1 : null,
+        overflow: compact ? TextOverflow.ellipsis : null,
         style: TextStyle(
-          fontSize: isDesktopPlatform ? 14 : 16,
+          fontSize: isDesktopPlatform ? 14 : (compact ? 15 : 16),
           fontWeight: AppFontWeights.medium,
         ),
       ),
     );
 
+    // 竖屏：标题一行 + 下面一行“模型名 · 强度 ▾”。
+    // 横屏：标题和“模型名 · 强度 ▾”并成同一行，省掉第二行。
+    final Widget portraitTitle = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        conversationTitle,
+        if (modelLabel != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: modelLabel,
+          ),
+      ],
+    );
+    final Widget compactTitle = Row(
+      key: const ValueKey('aip-title-merged'),
+      children: [
+        Flexible(child: conversationTitle),
+        if (modelLabel != null) ...[
+          const SizedBox(width: 8),
+          Flexible(child: modelLabel),
+        ],
+      ],
+    );
+
     return AppBar(
+      key: const ValueKey('aip-mobile-app-bar'),
+      toolbarHeight: compact ? landscapeAppBarHeight : kToolbarHeight,
       systemOverlayStyle: (Theme.of(context).brightness == Brightness.dark)
           ? const SystemUiOverlayStyle(
               statusBarColor: Colors.transparent,
@@ -193,8 +249,8 @@ class HomeMobileScaffold extends StatelessWidget {
         builder: (context) {
           return IosIconButton(
             size: 20,
-            padding: const EdgeInsets.all(8),
-            minSize: 40,
+            padding: EdgeInsets.all(compact ? 6 : 8),
+            minSize: compact ? 36 : 40,
             builder: (color) => SvgPicture.asset(
               'assets/icons/list.svg',
               width: 14,
@@ -208,63 +264,27 @@ class HomeMobileScaffold extends StatelessWidget {
           );
         },
       ),
-      titleSpacing: 2,
+      titleSpacing: compact ? 0 : 2,
       title: useNewAssistantAvatarUx
           ? Row(
               children: [
-                _buildAssistantTitleAvatar(context),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      conversationTitle,
-                      if (providerName != null && modelDisplay != null)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 2),
-                          child: AipTitleModelLabel(
-                            modelDisplay: modelDisplay!,
-                            providerName: providerName!,
-                            modelStrengthLabel: modelStrengthLabel,
-                            onTap: onSelectModel,
-                            color: cs.onSurface.withValues(alpha: 0.6),
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
+                _buildAssistantTitleAvatar(context, compact: compact),
+                SizedBox(width: compact ? 8 : 10),
+                Expanded(child: compact ? compactTitle : portraitTitle),
               ],
             )
-          : Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                conversationTitle,
-                if (providerName != null && modelDisplay != null)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 2),
-                    child: AipTitleModelLabel(
-                      modelDisplay: modelDisplay!,
-                      providerName: providerName!,
-                      modelStrengthLabel: modelStrengthLabel,
-                      onTap: onSelectModel,
-                      color: cs.onSurface.withValues(alpha: 0.6),
-                    ),
-                  ),
-              ],
-            ),
+          : (compact ? compactTitle : portraitTitle),
       actions: [
         IosIconButton(
           size: 20,
-          minSize: 44,
+          minSize: compact ? 40 : 44,
           onTap: onOpenMiniMap,
           semanticLabel: AppLocalizations.of(context)!.miniMapTooltip,
           icon: Lucide.Map,
         ),
         IosIconButton(
           size: 22,
-          minSize: 44,
+          minSize: compact ? 40 : 44,
           onTap: () async {
             if (canToggleTemporaryConversation) {
               await onToggleTemporaryConversation();
@@ -289,12 +309,12 @@ class HomeMobileScaffold extends StatelessWidget {
               : null,
         ),
 
-        const SizedBox(width: 4),
+        SizedBox(width: compact ? 0 : 4),
       ],
     );
   }
 
-  Widget _buildAssistantTitleAvatar(BuildContext context) {
+  Widget _buildAssistantTitleAvatar(BuildContext context, {bool compact = false}) {
     final assistantProvider = context.watch<AssistantProvider>();
     final currentAssistant = assistantProvider.currentAssistant;
     final currentAssistantId = assistantProvider.currentAssistantId;
@@ -320,7 +340,7 @@ class HomeMobileScaffold extends StatelessWidget {
       child: AssistantAvatar(
         assistant: currentAssistant,
         fallbackName: _getAssistantName(context),
-        size: 28,
+        size: compact ? 24 : 28,
       ),
     );
   }
@@ -622,6 +642,7 @@ class AipTitleModelLabel extends StatelessWidget {
     this.modelStrengthLabel,
     required this.onTap,
     required this.color,
+    this.fontSize = 11,
   });
 
   final String modelDisplay;
@@ -629,6 +650,9 @@ class AipTitleModelLabel extends StatelessWidget {
   final String? modelStrengthLabel;
   final VoidCallback onTap;
   final Color color;
+
+  /// 竖屏第二行是 11；横屏并进标题那一行时用 12（0.2.12）。
+  final double fontSize;
 
   @override
   Widget build(BuildContext context) {
@@ -642,7 +666,7 @@ class AipTitleModelLabel extends StatelessWidget {
         child: AnimatedTextSwap(
           text: label != null ? '$label ▾' : '$modelDisplay ($providerName)',
           style: TextStyle(
-            fontSize: 11,
+            fontSize: fontSize,
             color: color,
             fontWeight: AppFontWeights.medium,
           ),

@@ -30,6 +30,12 @@ class FakeGateway {
     {'id': 1, 'name': 'Claude-1', 'platform': 'anthropic', 'status': 'active'},
     {'id': 2, 'name': 'GPT-1', 'platform': 'openai', 'status': 'active'},
   ];
+
+  /// 加上一个 Grok 分组（id 10，平台 grok），返回它的 id。默认不加，旧测试的“两把密钥”不变。
+  int addGrokGroup({String name = 'Grok-1', String status = 'active'}) {
+    groups.add({'id': 10, 'name': name, 'platform': 'grok', 'status': status});
+    return 10;
+  }
   final List<Map<String, dynamic>> keys = [];
   int _keySeq = 100;
 
@@ -130,9 +136,19 @@ class FakeGateway {
         .firstOrNull;
     keyModels[key] =
         models ??
-        (platform == 'openai'
-            ? ['gpt-6.1-sol', 'gpt-5.6', 'text-embedding-3-small']
-            : ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5']);
+        switch (platform) {
+          'openai' => ['gpt-6.1-sol', 'gpt-5.6', 'text-embedding-3-small'],
+          'grok' => [
+            'grok-4.7',
+            'grok-4.6',
+            'grok-4.5',
+            'grok-4.3',
+            'grok-build-0.1',
+            'grok-composer-2.5-fast',
+            'grok-embedding-1',
+          ],
+          _ => ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'],
+        };
     return key;
   }
 

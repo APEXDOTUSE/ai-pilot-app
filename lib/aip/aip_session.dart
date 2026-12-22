@@ -1,7 +1,7 @@
 // 登录会话：两种登录方式（平台账号 / API 密钥）、令牌续期、
 // 为这台手机取或新建专用密钥。逻辑照桌面端 api.js 和 setup.js 的密钥部分。
 //
-// 保存的东西只有一份 JSON，放在安全存储里：续期令牌、两把密钥、账号的邮箱和编号。
+// 保存的东西只有一份 JSON，放在安全存储里：续期令牌、各服务商的密钥、账号的邮箱和编号。
 // 密码从不保存，访问令牌只在内存里。
 import 'dart:async';
 import 'dart:convert';
@@ -18,22 +18,38 @@ import 'gateway_api.dart';
 
 enum AipLoginMode { account, key }
 
-/// 两个固定服务商各自用的密钥。
-enum AipApp { claude, gpt }
+/// 三个固定服务商各自用的密钥。0.2.12 起加了第三个：Grok。
+enum AipApp { claude, gpt, grok }
 
 extension AipAppInfo on AipApp {
-  String get providerKey => this == AipApp.claude
-      ? AipConfig.claudeProviderKey
-      : AipConfig.gptProviderKey;
+  String get providerKey => switch (this) {
+    AipApp.claude => AipConfig.claudeProviderKey,
+    AipApp.gpt => AipConfig.gptProviderKey,
+    AipApp.grok => AipConfig.grokProviderKey,
+  };
 
   /// 密钥名称里的应用名。
-  String get label => this == AipApp.claude ? 'Claude' : 'GPT';
+  String get label => switch (this) {
+    AipApp.claude => 'Claude',
+    AipApp.gpt => 'GPT',
+    AipApp.grok => 'Grok',
+  };
 }
 
-/// 模型 ID 属于哪个服务商。Claude 走 Anthropic 原生格式，其余走 OpenAI 兼容格式。
+/// 服务商键名（'Claude' / 'GPT' / 'Grok'）对应的应用；不是我们的服务商返回 null。
+AipApp? aipAppForProviderKey(String providerKey) {
+  for (final app in AipApp.values) {
+    if (app.providerKey == providerKey) return app;
+  }
+  return null;
+}
+
+/// 模型 ID 属于哪个服务商。Claude 走 Anthropic 原生格式，GPT 和 Grok 都走 OpenAI 兼容格式。
 bool isClaudeModelId(String id) => id.toLowerCase().startsWith('claude-');
 bool isGptModelId(String id) =>
     RegExp(r'^(gpt-|o\d|codex|chatgpt)', caseSensitive: false).hasMatch(id);
+bool isGrokModelId(String id) =>
+    RegExp(r'^grok(?:$|[-_.])', caseSensitive: false).hasMatch(id.trim());
 
 /// 不是聊天用的模型（向量、语音、审核），不放进模型清单。
 bool isNonChatModelId(String id) => RegExp(
@@ -121,27 +137,35 @@ String buildPhoneKeyName(AipApp app, String deviceModel) {
 
 /// 这个应用能用的分组：
 /// Claude 用 Anthropic 分组（0.2.9 起包含带 claude_code_only 标记的分组——
-/// 界面上会标注需开启“Claude Code 模拟”）；GPT 用 OpenAI 分组。
-/// 手机上 GPT 没有可用的 OpenAI 分组时不借用 Claude 分组：那样只会在“GPT”下面再列一遍 Claude 模型。
+/// 界面上会标注需开启“Claude Code 模拟”）；GPT 用 OpenAI 分组；Grok 用 Grok 分组（platform = grok）。
+/// 没有对应分组时互不借用：那样只会在“GPT”下面再列一遍 Claude 模型。
 List<GatewayGroup> eligibleGroups(List<GatewayGroup> groups, AipApp app) => [
   for (final g in groups)
-    if (g.active &&
-        (app == AipApp.claude
-            ? g.platform == 'anthropic'
-            : g.platform == 'openai'))
-      g,
+    if (g.active && _groupPlatformMatches(g, app)) g,
 ];
 
-/// 可用分组多于一个时：按名称猜（Claude / GPT），猜不到用第一个。
+/// 分组平台的归属规则（只在这里改）。
+bool _groupPlatformMatches(GatewayGroup g, AipApp app) {
+  final platform = g.platform.toLowerCase();
+  return switch (app) {
+    AipApp.claude => platform == 'anthropic',
+    AipApp.gpt => platform == 'openai',
+    AipApp.grok => platform == 'grok',
+  };
+}
+
+/// 可用分组多于一个时：按名称猜（Claude / GPT / Grok），猜不到用第一个。
 /// Claude 优先选不带 claude_code_only 标记的分组（关掉“Claude Code 模拟”时也能用）；
 /// 只有这类分组时照常按名称选。
 GatewayGroup? pickGroup(List<GatewayGroup> groups, AipApp app) {
   final gs = eligibleGroups(groups, app);
   if (gs.isEmpty) return null;
   if (gs.length == 1) return gs.first;
-  final hint = app == AipApp.claude
-      ? RegExp('claude', caseSensitive: false)
-      : RegExp('gpt|openai|codex', caseSensitive: false);
+  final hint = switch (app) {
+    AipApp.claude => RegExp('claude', caseSensitive: false),
+    AipApp.gpt => RegExp('gpt|openai|codex', caseSensitive: false),
+    AipApp.grok => RegExp('grok|xai', caseSensitive: false),
+  };
   final plain = app == AipApp.claude
       ? gs.where((g) => !g.claudeCodeOnly).toList()
       : gs;
@@ -220,7 +244,11 @@ class AipSession extends ChangeNotifier {
       if (u == null) return '平台账号';
       return u.email.isNotEmpty ? u.email : u.username;
     }
-    final k = d.keys[AipApp.claude] ?? d.keys[AipApp.gpt] ?? '';
+    final k =
+        d.keys[AipApp.claude] ??
+        d.keys[AipApp.gpt] ??
+        d.keys[AipApp.grok] ??
+        '';
     return 'API 密钥 …${k.length >= 4 ? k.substring(k.length - 4) : k}';
   }
 
@@ -277,7 +305,11 @@ class AipSession extends ChangeNotifier {
     if (d.mode == AipLoginMode.account && d.user != null && d.user!.id > 0) {
       return 'u${d.user!.id}';
     }
-    final k = d.keys[AipApp.claude] ?? d.keys[AipApp.gpt] ?? d.refreshToken;
+    final k =
+        d.keys[AipApp.claude] ??
+        d.keys[AipApp.gpt] ??
+        d.keys[AipApp.grok] ??
+        d.refreshToken;
     return 'k${crypto.sha256.convert(utf8.encode(k)).toString().substring(0, 12)}';
   }
 
@@ -466,7 +498,7 @@ class AipSession extends ChangeNotifier {
 
   // ---------- 专用密钥 ----------
 
-  /// 为这台手机取或新建专用密钥（Claude 一把、GPT 一把）。
+  /// 为这台手机取或新建专用密钥（Claude、GPT、Grok 各一把）。
   /// 已有同名的专用密钥就复用；账号没有对应分组的那一边跳过。
   /// 两边都没有可用分组时报错。
   Future<void> provisionKeys() async {
@@ -548,7 +580,7 @@ class AipSession extends ChangeNotifier {
     }
     if (keys.isEmpty) {
       AipErrorSink.report('GROUP', 'keys');
-      throw ApiError('您的账号尚无可用的 Claude 或 GPT 分组，请联系客服开通。', code: 'GROUP');
+      throw ApiError('您的账号尚无可用的 Claude、GPT 或 Grok 分组，请联系客服开通。', code: 'GROUP');
     }
     lastNewKeys = newKeys;
     aipDiag('provision:done', {'newKeys': newKeys});
@@ -646,11 +678,8 @@ class AipSession extends ChangeNotifier {
       throw ApiError('使用 API 密钥登录时无法切换分组。', code: 'KEY_MODE');
     }
     // 0.2.9：Claude 允许选 claude_code_only 的 Anthropic 分组（需开着“Claude Code 模拟”）；GPT 规则不变。
-    final ok =
-        target.active &&
-        (app == AipApp.claude
-            ? target.platform == 'anthropic'
-            : target.platform == 'openai');
+    // 0.2.12：Grok 只能选 platform = grok 的分组。
+    final ok = target.active && _groupPlatformMatches(target, app);
     if (!ok) {
       throw ApiError('这个分组不能用于 ${app.label}，请换一个。', code: 'BAD_GROUP');
     }
@@ -762,10 +791,11 @@ class AipSession extends ChangeNotifier {
         final apps = <AipApp>[
           if (ids.any(isClaudeModelId)) AipApp.claude,
           if (ids.any(isGptModelId)) AipApp.gpt,
+          if (ids.any(isGrokModelId)) AipApp.grok,
         ];
         if (apps.isEmpty) {
           throw ApiError(
-            '该 API 密钥所在的分组暂不支持 Claude 或 GPT，请更换 API 密钥。',
+            '该 API 密钥所在的分组暂不支持 Claude、GPT 或 Grok，请更换 API 密钥。',
             code: 'NO_APPS',
           );
         }

@@ -196,6 +196,20 @@ void main() {
     expect(find.byType(ListTile), findsNothing);
   });
 
+  testWidgets('0.2.12：有 Grok 分组时多显示 Grok 一行，只有一个可选分组不带箭头', (tester) async {
+    gw.addGrokGroup();
+    await tester.runAsync(() => session.login(gw.email, gw.password));
+    await pumpSection(tester);
+
+    expect(find.text('Claude'), findsOneWidget);
+    expect(find.text('GPT'), findsOneWidget);
+    expect(find.text('Grok'), findsOneWidget);
+    expect(find.text('Grok-1'), findsOneWidget);
+    expect(session.keyFor(AipApp.grok), isNotEmpty);
+    // 只有 Claude 有多个可选分组：仍然只有它带箭头
+    expect(find.byIcon(LucideIcons.chevronRight), findsOneWidget);
+  });
+
   testWidgets('0.2.9：带 claude_code_only 的分组能选，清单里标注“需开启 Claude Code 模拟”', (tester) async {
     gw.groups.add({
       'id': 4,

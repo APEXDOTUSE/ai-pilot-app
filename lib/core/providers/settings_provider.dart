@@ -1,4 +1,4 @@
-// AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-21. See MODIFICATIONS.md.
+// AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-22. See MODIFICATIONS.md.
 import 'package:Kelivo/aip/aip_config.dart';
 import 'package:Kelivo/aip/aip_asr.dart';
 import 'package:Kelivo/aip/aip_background.dart';
@@ -104,7 +104,7 @@ class SettingsProvider extends ChangeNotifier {
   static const String _providerUngroupedPositionKey =
       'provider_ungrouped_position_v1'; // display index among groups
   static const String providerUngroupedGroupKey = '__ungrouped__';
-  // AI Pilot：服务商固定为我们的网关（Claude 走 Anthropic 原生格式，GPT 走 OpenAI 兼容格式）。
+  // AI Pilot：服务商固定为我们的网关（Claude 走 Anthropic 原生格式，GPT / Grok 走 OpenAI 兼容格式）。
   static const List<String> _builtInProviderKeysInOrder =
       AipConfig.providerKeys;
   static const Set<String> _builtInProviderKeys = {
@@ -3553,7 +3553,7 @@ class SettingsProvider extends ChangeNotifier {
   Future<void> followSystem() => setThemeMode(ThemeMode.system);
 
   Future<void> setProviderConfig(String key, ProviderConfig config) async {
-    // AI Pilot：只有两个固定服务商；地址、协议、密钥不随传入的配置改变。
+    // AI Pilot：只有几个固定服务商；地址、协议、密钥不随传入的配置改变。
     if (!AipConfig.isOurProvider(key)) {
       if (!debugAllowTestProviders) return;
       _providerConfigs[key] = config;
@@ -3597,11 +3597,13 @@ class SettingsProvider extends ChangeNotifier {
   /// （安全存储），不用代理、不用多密钥。保留的只有模型清单和每个模型的设置。
   ProviderConfig _aipCoerce(String key, ProviderConfig? saved) {
     final isClaude = key == AipConfig.claudeProviderKey;
-    final apiKey = AipSession.instance.keyFor(
-      isClaude ? AipApp.claude : AipApp.gpt,
-    );
-    final presets = isClaude
+    final isGrok = key == AipConfig.grokProviderKey;
+    final app = aipAppForProviderKey(key) ?? AipApp.gpt;
+    final apiKey = AipSession.instance.keyFor(app);
+    final presets = key == AipConfig.claudeProviderKey
         ? AipConfig.presetClaudeModels
+        : isGrok
+        ? AipConfig.presetGrokModels
         : AipConfig.presetGptModels;
     final models = (saved == null || saved.models.isEmpty)
         ? List<String>.of(presets)
@@ -3612,9 +3614,11 @@ class SettingsProvider extends ChangeNotifier {
       name: key,
       apiKey: apiKey,
       baseUrl: AipConfig.apiBase,
+      // Claude 走 Anthropic 原生格式；GPT 和 Grok（xAI）都走 OpenAI 兼容的 /chat/completions。
       providerType: isClaude ? ProviderKind.claude : ProviderKind.openai,
       chatPath: isClaude ? null : '/chat/completions',
-      useResponseApi: isClaude ? null : _aipGptUseResponses,
+      // Responses 只用于 GPT；Grok 固定走 Chat Completions 流式。
+      useResponseApi: isClaude ? null : (isGrok ? false : _aipGptUseResponses),
       models: models,
       disabledModels: saved?.disabledModels ?? const <String>{},
       modelOverrides: _aipWithFriendlyNames(
@@ -3659,7 +3663,7 @@ class SettingsProvider extends ChangeNotifier {
     return out;
   }
 
-  /// 服务商清单压成固定的两条（丢掉任何别的服务商）。
+  /// 服务商清单压成固定的三条（丢掉任何别的服务商）。
   void _aipLockProviders() {
     _providerConfigs = <String, ProviderConfig>{
       for (final key in AipConfig.providerKeys)
@@ -3709,6 +3713,7 @@ class SettingsProvider extends ChangeNotifier {
     for (final (key, preferred) in const [
       (AipConfig.claudeProviderKey, AipConfig.defaultClaudeModel),
       (AipConfig.gptProviderKey, AipConfig.defaultGptModel),
+      (AipConfig.grokProviderKey, AipConfig.defaultGrokModel),
     ]) {
       final cfg = _providerConfigs[key];
       if (cfg == null || !cfg.enabled) continue;

@@ -106,9 +106,11 @@ class _AipLoginPageState extends State<AipLoginPage> {
   final _code = TextEditingController();
   final _key1 = TextEditingController();
   final _key2 = TextEditingController();
+  final _key3 = TextEditingController();
   bool _showPassword = false;
   bool _showKeys = false;
   bool _secondKey = false;
+  bool _thirdKey = false;
   bool _busy = false;
   String? _busyText;
   String? _error;
@@ -137,6 +139,7 @@ class _AipLoginPageState extends State<AipLoginPage> {
     _code.dispose();
     _key1.dispose();
     _key2.dispose();
+    _key3.dispose();
     super.dispose();
   }
 
@@ -215,7 +218,11 @@ class _AipLoginPageState extends State<AipLoginPage> {
   }
 
   Future<void> _loginKey() async {
-    final keys = [_key1.text.trim(), if (_secondKey) _key2.text.trim()];
+    final keys = [
+      _key1.text.trim(),
+      if (_secondKey) _key2.text.trim(),
+      if (_thirdKey) _key3.text.trim(),
+    ];
     if (keys.first.isEmpty) {
       setState(() => _error = '请粘贴 API 密钥（以 sk- 开头）。');
       return;
@@ -572,20 +579,34 @@ class _AipLoginPageState extends State<AipLoginPage> {
       const SizedBox(height: 12),
       _keyField(cs, _key2, '第二把 API 密钥（可选）', 'aip-login-key2'),
     ],
+    if (_thirdKey) ...[
+      const SizedBox(height: 12),
+      _keyField(cs, _key3, '第三把 API 密钥（可选）', 'aip-login-key3'),
+    ],
     const SizedBox(height: 18),
     _primaryButton('登录', _loginKey),
     const SizedBox(height: 4),
-    if (!_secondKey)
+    if (!_thirdKey)
       Align(
         alignment: Alignment.centerLeft,
         child: TextButton(
-          onPressed: _busy ? null : () => setState(() => _secondKey = true),
-          child: const Text('再添加一把（Claude 和 GPT 各一把时）'),
+          onPressed: _busy
+              ? null
+              : () => setState(() {
+                  if (!_secondKey) {
+                    _secondKey = true;
+                  } else {
+                    _thirdKey = true;
+                  }
+                }),
+          child: Text(
+            _secondKey ? '再添加一把（三把各一把时）' : '再添加一把（Claude、GPT、Grok 各一把时）',
+          ),
         ),
       ),
     const SizedBox(height: 4),
     Text(
-      '在平台的“API 密钥”页面复制密钥后粘贴到这里。Claude 模型和 GPT 模型的密钥属于不同分组，'
+      '在平台的“API 密钥”页面复制密钥后粘贴到这里。Claude、GPT、Grok 模型的密钥属于不同分组，'
       '只填一把时只能使用它所在分组的模型。密钥加密保存在这台手机上。',
       style: TextStyle(
         fontSize: 12,

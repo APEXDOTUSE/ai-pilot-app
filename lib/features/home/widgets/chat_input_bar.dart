@@ -1,4 +1,4 @@
-// AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-21. See MODIFICATIONS.md.
+// AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-22. See MODIFICATIONS.md.
 import '../../../shared/utils/attachment_read_labels.dart';
 import '../../../core/models/image_edit_document.dart';
 import '../../chat/pages/image_viewer_page.dart';
@@ -13,6 +13,7 @@ import '../../intelligent_ui/host/ui_composer_context_chip.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../../../theme/app_semantic_colors.dart';
 import 'package:Kelivo/features/chat/widgets/tool_permission_widgets.dart';
+import 'package:Kelivo/features/chat/widgets/chat_surface.dart';
 import '../services/composer_clipboard.dart';
 import 'package:Kelivo/shared/text_input/message_editing_controller.dart';
 import 'package:flutter/material.dart';
@@ -756,6 +757,17 @@ class _DocumentCheck {
 }
 
 class ChatInputBar extends StatefulWidget {
+  // 真机集成测试用：临时放慢碎裂动画 / “已发送 / 已转成文字”的停留，好让宿主机的 adb 截图拍得到；
+  // 平时等于默认时长 [defaultHoldShatter] / [defaultHoldDoneShow]，界面行为不变。
+  @visibleForTesting
+  static const Duration defaultHoldShatter = _ChatInputBarState.holdShatter;
+  @visibleForTesting
+  static const Duration defaultHoldDoneShow = _ChatInputBarState.holdDoneShow;
+  @visibleForTesting
+  static Duration debugHoldShatter = defaultHoldShatter;
+  @visibleForTesting
+  static Duration debugHoldDoneShow = defaultHoldDoneShow;
+
   const ChatInputBar({
     super.key,
     this.chatModelProviderKey,
@@ -1149,8 +1161,17 @@ class _ChatInputBarState extends State<ChatInputBar>
   AsrRecordingRetry? _retryToken;
   bool _retryRunning = false;
 
+  /// 0.2.12：上次没等到最后一句时，输入框里已经有的那半句是怎么来的——
+  /// 原来的字 [String] + 半句 [String]。重试成功后用整段重新识别的结果换掉那半句
+  /// （只有输入框还是原样时才换；用户改过就接在后面，不冲掉用户写的字）。
+  String? _retryBase;
+  String? _retryPartial;
+
   /// 网络不好等原因没识别出文字时给用户的提示。
   static const String holdNetworkFailed = '网络不好，未发送';
+
+  /// 0.2.12：网络太慢，松手后最后一句一直没定稿——已经出来的半句留在输入框，这次不发。
+  static const String holdFinalSlow = '网络太慢，最后一句没确认，未发送';
 
   /// 重试的录音在内存里留这么久（和提示条显示时间一样）。
   static const Duration retryKeep = Duration(seconds: 10);
@@ -1169,6 +1190,8 @@ class _ChatInputBarState extends State<ChatInputBar>
     _retryExpiry?.cancel();
     _retryExpiry = null;
     _retryAudio = null;
+    _retryBase = null;
+    _retryPartial = null;
   }
 
   /// 不要重试了：进行中的也停掉（中转那边关连接），留着的录音清掉。
@@ -1182,7 +1205,13 @@ class _ChatInputBarState extends State<ChatInputBar>
   }
 
   /// 说明这次为什么没发；有录音留着就带一个“重试”（[retryKeep] 内有效，只在内存里）。
-  void _offerRetry(Uint8List? audio, String message) {
+  /// [base] / [partial]：输入框里已经留着的“原来的字 + 半句”，重试成功后整段换掉（见 [_retryBase]）。
+  void _offerRetry(
+    Uint8List? audio,
+    String message, {
+    String? base,
+    String? partial,
+  }) {
     _clearRetry();
     if (!mounted) return;
     // 这次已经说明过了：开始失败的兜底提示不再重复弹
@@ -1192,6 +1221,8 @@ class _ChatInputBarState extends State<ChatInputBar>
       return;
     }
     _retryAudio = audio;
+    _retryBase = base;
+    _retryPartial = partial?.trim();
     _retryExpiry = Timer(retryKeep, _clearRetry);
     showAppSnackBar(
       context,
@@ -1205,6 +1236,8 @@ class _ChatInputBarState extends State<ChatInputBar>
 
   Future<void> _retryRecognition() async {
     final audio = _retryAudio;
+    final retryBase = _retryBase;
+    final retryPartial = _retryPartial;
     final asr = widget.asrProvider;
     _clearRetry();
     if (audio == null || asr == null || !mounted || _retryRunning) return;
@@ -1257,26 +1290,54 @@ class _ChatInputBarState extends State<ChatInputBar>
       if (_isNetworkFailure(failure) ||
           (failure is AipAsrException && failure.code == 'already_active')) {
         // 网络又断了 / 还占着：录音留着，还能再点“重试”
-        _offerRetry(audio, holdNetworkFailed);
+        _offerRetry(
+          audio,
+          holdNetworkFailed,
+          base: retryBase,
+          partial: retryPartial,
+        );
       } else {
         // 别的原因如实显示（额度、频率、密钥……），录音也留着
         _offerRetry(
           audio,
           failure is AipAsrException ? failure.message : '重试失败，未发送',
+          base: retryBase,
+          partial: retryPartial,
         );
       }
       return;
     }
     if (text.isEmpty) {
-      _offerRetry(audio, '还是没识别出文字，未发送');
+      _offerRetry(
+        audio,
+        '还是没识别出文字，未发送',
+        base: retryBase,
+        partial: retryPartial,
+      );
       return;
     }
     if (_ownsVoiceSession || asr.isActive) {
       // 正在用语音输入（正常走不到：开始新的按住时会取消重试）：不冲掉这次会话
-      _offerRetry(audio, '已识别，等这次说完再试');
+      _offerRetry(
+        audio,
+        '已识别，等这次说完再试',
+        base: retryBase,
+        partial: retryPartial,
+      );
       return;
     }
-    final joined = _joinVoiceText(_controller.text, text);
+    final current = _controller.text;
+    final String joined;
+    if (retryBase != null &&
+        retryPartial != null &&
+        retryPartial.isNotEmpty &&
+        current == _joinVoiceText(retryBase, retryPartial)) {
+      // 0.2.12：上次只出了半句（网络太慢没等到定稿，没发出去）。这次是同一段话的整段重识别，
+      // 换掉那半句，而不是把整句接在半句后面变成重复
+      joined = _joinVoiceText(retryBase, text);
+    } else {
+      joined = _joinVoiceText(current, text);
+    }
     _controller.value = TextEditingValue(
       text: joined,
       selection: TextSelection.collapsed(offset: joined.length),
@@ -1321,23 +1382,36 @@ class _ChatInputBarState extends State<ChatInputBar>
     return pending.catchError((Object _) => null);
   }
 
-  /// 松手时最后一句还没定稿：最多再等这么久，等不到就发已经有的文字。
-  /// 0.2.9：从 2 秒收到 0.9 秒——松手后“正在发送…”最多停约 1.2 秒就要有结果。
-  static const Duration holdFinalWait = Duration(milliseconds: 900);
+  /// 松手时最后一句还没定稿：最多再等这么久。
+  /// 0.2.12：从 0.9 秒放回 7 秒。中转收到 stop 后会等识别后端把最后一句定稿（最多 5 秒 + 1 秒余量），
+  /// 网络不好时还要再加往返延迟；0.9 秒就放弃，会把还没定稿的半句当结果发出去
+  /// （手机上出现的「你」「你是试」、错词就是这样来的）。等不到也不发半句：留在输入框，
+  /// 带“重试”用整段录音重新识别（见 [_finishVoiceInput]）。
+  static const Duration holdFinalWait = Duration(seconds: 7);
 
   /// 底部弧形区域宽：手机占满屏宽；宽屏（平板 / 桌面两行布局）居中最多 [holdDomeMaxWidth]，
   /// 弧带 / 白色大圆 / 两个胶囊按钮跟着走，不会一个在最左、一个在最右。
   static const double holdDomeMaxWidth = 560;
   static double holdDomeWidth(double width) => math.min(width, holdDomeMaxWidth);
 
-  /// 底部白色大圆（露出屏幕底部的圆弧高度，参照微信截图约屏高 1/6）+ 同心弧带：
-  /// 弧带离白色大圆 [holdBandGap]，带厚 [holdBandThickness]。
-  static const double holdDomeSag = 125;
-  static const double holdBandGap = 28;
-  static const double holdBandThickness = 42;
+  /// 底部白色大圆（露出屏幕底部的圆弧高度）。0.2.12 评审后从 125 收到 118（sag 115–125）。
+  static const double holdDomeSag = 118;
 
-  /// 底部弧形区域（白色大圆 + 弧带）的高度。
-  static const double holdBottomHeight = 212;
+  /// 0.2.12「两枚胶囊就是弧带」（评审后参数）：
+  /// 不再画一条整弧带再往上叠两枚直胶囊，而是只画两枚**和白色大圆同心的弧形胶囊**
+  /// （左右各一枚，正好占据原来弧带的位置，像微信一样嵌在底部弧形区域里）：
+  ///   - 内沿离白色大圆 [holdPillInnerGap]（24 → 12：贴着大圆，大圆的暗影自然形成一道窄暗缝，
+  ///     不再是 24dp 的宽暗沟 + 沟里两圈细弧）；
+  ///   - 厚度 [holdBandThickness]（56 → 52 = 圆头直径）；
+  ///   - 两枚胶囊的圆头之间留 [holdPillCenterGap]（28 → 36，约屏宽 10%）的空隙（在屏幕正中）；
+  ///   - 外端到白色大圆的左右边缘（圆头，宽屏上能看到完整的圆头；手机屏宽正好被屏幕边裁掉圆头一半）。
+  static const double holdPillInnerGap = 12;
+  static const double holdBandThickness = 52;
+  static const double holdPillCenterGap = 36;
+
+  /// 底部弧形区域（白色大圆 + 两枚弧形胶囊）的高度：外沿 = 半径 + 12 + 52 = R + 64，
+  /// 容器顶到外沿留 16dp，给选中时的柔光晕（blur 12）留位置。
+  static const double holdBottomHeight = 198;
 
   /// 白色大圆的半径：由底边弦宽 [holdDomeWidth] 和露出高度 [holdDomeSag] 决定（圆心在屏幕下方）。
   static double holdDomeRadius(double width) {
@@ -1345,46 +1419,121 @@ class _ChatInputBarState extends State<ChatInputBar>
     return (half * half + holdDomeSag * holdDomeSag) / (2 * holdDomeSag);
   }
 
-  /// 两个胶囊按钮（取消 / 编辑）的位置固定，不跟手指 / 键盘 / 输入法高度走：
-  /// 左右并排嵌在底部弧带上，左右对称；“取消”在弧形左侧，“编辑”在右侧。
-  static double holdCancelX(double width) =>
-      (width - holdDomeWidth(width)) / 2 + holdFanInset + holdTargetWidth / 2;
+  /// 弧形胶囊中线的半径：内沿 R + [holdPillInnerGap]，中线再加半个厚度。
+  static double holdPillMidRadius(double width) =>
+      holdDomeRadius(width) + holdPillInnerGap + holdBandThickness / 2;
 
-  /// “编辑”（原“转文字”）胶囊按钮中心 X：和“取消”左右对称。
-  static double holdToTextX(double width) => width - holdCancelX(width);
+  /// 胶囊圆头半径（= 厚度的一半）。
+  static double get holdPillCapRadius => holdBandThickness / 2;
 
-  /// 胶囊按钮离弧形左右边缘的距离。
-  static const double holdFanInset = 8;
+  /// 圆头圆心离屏幕中线的横向距离：半个中缝 + 圆头半径。
+  static double get holdPillCapOffset =>
+      holdPillCenterGap / 2 + holdPillCapRadius;
 
-  /// 一个胶囊按钮的命中框（宽 × 高）：画出来的胶囊就是这么大，命中区和它完全一致。
-  static const double holdTargetWidth = 148;
-  static const double holdTargetHeight = 48;
+  /// 靠中间那个圆头圆心所在的角（从中线向下量）：asin(42 / 中线半径)，360dp 宽约 9.9°。
+  static double holdPillStartAngle(double width) =>
+      math.asin(holdPillCapOffset / holdPillMidRadius(width));
 
-  /// 两个胶囊按钮的顶边 Y：固定离屏幕底边 [holdTargetsBottom]（矮屏至少留出顶部 120）。
-  static const double holdTargetsBottom = 198;
-  static double holdTargetsTop(double height) =>
-      math.max(120.0, height - holdTargetsBottom);
+  /// 外端圆头圆心所在的角：白色大圆左右边缘处，asin(半个大圆宽 / 中线半径)，约 47.5°。
+  static double holdPillEndAngle(double width) =>
+      math.asin(holdDomeWidth(width) / 2 / holdPillMidRadius(width));
 
-  /// 可见目标（也是命中区）的矩形：屏幕坐标，只跟屏幕大小有关。
-  static Rect holdTargetRect(double cx, double height) => Rect.fromLTWH(
-    cx - holdTargetWidth / 2,
-    holdTargetsTop(height),
-    holdTargetWidth,
-    holdTargetHeight,
+  /// 文字放在胶囊弧段的正中（角度取两端的平均）。
+  static double holdPillLabelAngle(double width) =>
+      (holdPillStartAngle(width) + holdPillEndAngle(width)) / 2;
+
+  /// 白色大圆圆心（屏幕坐标）：在屏幕底边下方 [holdDomeRadius] - [holdDomeSag] 处。
+  /// [insetBottom] 是键盘还占着的高度（0.2.12）：整个底部弧形区域上抬这么多。
+  static double holdDomeCenterY(
+    double width,
+    double height, {
+    double insetBottom = 0,
+  }) => height - insetBottom - holdDomeSag + holdDomeRadius(width);
+
+  /// 弧形胶囊上文字的正中（屏幕坐标）：左 =「取消」，右 =「编辑」。
+  /// 位置固定，只跟屏幕大小和键盘高度有关，不跟手指走；两枚左右对称。
+  static Offset holdPillLabelCenter(
+    double width,
+    double height, {
+    required bool left,
+    double insetBottom = 0,
+  }) {
+    final r = holdPillMidRadius(width);
+    final angle = holdPillLabelAngle(width);
+    final cy = holdDomeCenterY(width, height, insetBottom: insetBottom);
+    return Offset(
+      width / 2 + (left ? -1 : 1) * r * math.sin(angle),
+      cy - r * math.cos(angle),
+    );
+  }
+
+  static Offset holdCancelCenter(
+    double width,
+    double height, {
+    double insetBottom = 0,
+  }) => holdPillLabelCenter(
+    width,
+    height,
+    left: true,
+    insetBottom: insetBottom,
   );
-  static Rect holdCancelRect(double width, double height) =>
-      holdTargetRect(holdCancelX(width), height);
-  static Rect holdToTextRect(double width, double height) =>
-      holdTargetRect(holdToTextX(width), height);
 
-  /// 手指在 [global] → 落在哪个区：手指在哪个目标的框里就是哪个区，框外（包括框外 1px）都不算。
-  /// 跟按下点无关，按下点在屏幕任何地方结果都一样。
-  static _HoldZone holdZoneAt(Offset global, double width, double height) {
-    if (holdToTextRect(width, height).contains(global)) {
-      return _HoldZone.toText;
+  static Offset holdToTextCenter(
+    double width,
+    double height, {
+    double insetBottom = 0,
+  }) => holdPillLabelCenter(
+    width,
+    height,
+    left: false,
+    insetBottom: insetBottom,
+  );
+
+  /// 胶囊上文字的锚点尺寸（宽 × 高）：文字居中放在里面。真正的命中区是整枚弧形胶囊的形状
+  /// （见 [holdZoneAt]）。
+  static const double holdTargetWidth = 148;
+  static const double holdTargetHeight = 64;
+
+  /// 手指离胶囊边缘多少以内仍算命中（手指比圆头粗，给一点容差）。
+  static const double holdPillSlop = 10;
+
+  /// 手指在 [global] → 落在哪个区：按画出来的弧形胶囊的形状判定（同心圆环的一段 + 两端圆头，
+  /// 各自向外放宽 [holdPillSlop]）；左半 =「取消」，右半 =「编辑」，其余（两枚之间的中缝、
+  /// 圆环内侧 / 外侧、胶囊外端以外）都不算。跟按下点无关，按下点在屏幕任何地方结果都一样。
+  /// 0.2.12：键盘还没收完（viewInsets > 0）时弧带 / 胶囊整体上抬，命中区跟着抬同样的高度。
+  static _HoldZone holdZoneAt(
+    Offset global,
+    double width,
+    double height, {
+    double insetBottom = 0,
+  }) {
+    final cx = width / 2;
+    final cy = holdDomeCenterY(width, height, insetBottom: insetBottom);
+    final dx = global.dx - cx;
+    // 圆心在屏幕下方：向上为正，手指在圆心以下（屏幕外）不可能命中。
+    final up = cy - global.dy;
+    if (up <= 0) return _HoldZone.none;
+    final side = dx < 0 ? _HoldZone.cancel : _HoldZone.toText;
+    final mid = holdPillMidRadius(width);
+    final phi = math.atan2(dx.abs(), up);
+    final a0 = holdPillStartAngle(width);
+    final a1 = holdPillEndAngle(width);
+    final slop = holdPillSlop;
+    // 弧段：半径在 [中线 - 半厚 - 容差, 中线 + 半厚 + 容差]，角度在两端之间（再放宽一点）。
+    final r = math.sqrt(dx * dx + up * up);
+    if ((r - mid).abs() <= holdPillCapRadius + slop &&
+        phi >= a0 - slop / mid &&
+        phi <= a1 + slop / mid) {
+      return side;
     }
-    if (holdCancelRect(width, height).contains(global)) {
-      return _HoldZone.cancel;
+    // 两端圆头：到圆头圆心的距离不超过 半径 + 容差。
+    final cap = holdPillCapRadius + slop;
+    for (final angle in [a0, a1]) {
+      final capX = cx + (dx < 0 ? -1 : 1) * mid * math.sin(angle);
+      final capY = cy - mid * math.cos(angle);
+      final ex = global.dx - capX;
+      final ey = global.dy - capY;
+      if (ex * ex + ey * ey <= cap * cap) return side;
     }
     return _HoldZone.none;
   }
@@ -2461,13 +2610,24 @@ class _ChatInputBarState extends State<ChatInputBar>
     );
   }
 
-  /// 按住时手指的位置 → 落在哪个区：手指在哪个目标的框里就是哪个区（见 [holdZoneAt]）。
-  /// 两个目标的位置固定（[holdTargetsTop] / [holdCancelX] / [holdToTextX]），
-  /// 命中区就是画出来的那个框，跟手指按下的位置无关。
+  /// 按住时手指的位置 → 落在哪个区：按画出来的弧形胶囊的形状判定（见 [holdZoneAt]）。
+  /// 两枚胶囊的位置固定（[holdCancelCenter] / [holdToTextCenter]），跟手指按下的位置无关。
+  /// 0.2.12：键盘还没收完（viewInsets > 0）时浮层的弧带 / 胶囊整体上抬，命中区跟着抬同样的高度。
   _HoldZone _zoneFor(Offset global) {
     if (_voiceHoldY == null || _voiceHoldX == null) return _HoldZone.none;
     final size = MediaQuery.sizeOf(context);
-    return holdZoneAt(global, size.width, size.height);
+    // 键盘高度从根 View 取：Scaffold 会把 body 里 MediaQuery 的 viewInsets 扣掉，
+    // 而浮层在根 Overlay 里（看到的是完整键盘高度），两边的命中区 / 画出来的位置要对得上。
+    final view = View.of(context);
+    final inset = view.viewInsets.bottom / view.devicePixelRatio;
+    // 0.2.12（复评 P2-4）：浮层底部按 max(键盘高度, 系统导航条高度) 抬，命中区跟画出来的胶囊一致。
+    final systemInset = view.viewPadding.bottom / view.devicePixelRatio;
+    return holdZoneAt(
+      global,
+      size.width,
+      size.height,
+      insetBottom: math.max(inset, systemInset),
+    );
   }
 
   void _voiceMove(PointerMoveEvent event) {
@@ -2485,10 +2645,29 @@ class _ChatInputBarState extends State<ChatInputBar>
     setState(() {});
   }
 
+  /// 0.2.12：进入按住说话时立刻把键盘收起来。
+  /// 输入框空着但键盘开着（刚点过输入框在打字）时也能长按进入按住说话：先拿掉焦点，
+  /// 再明确让系统收一次输入法（有的安卓输入法在焦点刚变化 / 手势中不会跟着收）。
+  /// 松手发送 / 取消不会再把焦点要回来；只有滑到「编辑」才回焦继续改字（见 [_finishVoiceInput]）。
+  void _dismissKeyboardForHold() {
+    final focus = widget.focusNode;
+    if (focus != null && focus.hasFocus) focus.unfocus();
+    final primary = FocusManager.instance.primaryFocus;
+    if (primary != null && primary.hasFocus && primary is! FocusScopeNode) {
+      primary.unfocus();
+    }
+    unawaited(
+      SystemChannels.textInput
+          .invokeMethod<void>('TextInput.hide')
+          .catchError((Object _) {}),
+    );
+  }
+
   /// 长按识别出来了：开始录音、弹出大面板。[_voicePress] 是按下的那根手指。
   void _beginHold(Offset global) {
     final pointer = _voicePress;
     if (pointer == null || _ownsVoiceSession || _voiceHoldY != null) return;
+    _dismissKeyboardForHold();
     _voiceHoldY = global.dy;
     _voiceHoldX = global.dx;
     _holdZone = _HoldZone.none;
@@ -2587,11 +2766,11 @@ class _ChatInputBarState extends State<ChatInputBar>
       _holdShatterText = text;
       _holdShatter = true;
       _holdFading = false;
-      _holdFadeMs = holdShatter.inMilliseconds;
+      _holdFadeMs = ChatInputBar.debugHoldShatter.inMilliseconds;
       _holdUi.value++;
       _holdFadeTimer?.cancel();
       _holdFadeTimer = Timer(
-        holdShatter + const Duration(milliseconds: 40),
+        ChatInputBar.debugHoldShatter + const Duration(milliseconds: 40),
         () {
           _holdFadeTimer = null;
           _endHoldTransition();
@@ -2658,7 +2837,7 @@ class _ChatInputBarState extends State<ChatInputBar>
     _holdFadeMs = holdDoneFade.inMilliseconds;
     _holdUi.value++;
     _holdDoneTimer?.cancel();
-    _holdDoneTimer = Timer(holdDoneShow, () {
+    _holdDoneTimer = Timer(ChatInputBar.debugHoldDoneShow, () {
       if (!mounted) {
         _endHoldTransition();
         return;
@@ -2868,13 +3047,16 @@ class _ChatInputBarState extends State<ChatInputBar>
     _voiceFinishingLabel = null;
     _holdNetFailed = false;
     final audio = early?.takeRecording();
+    // 0.2.12：断线前已经出来的半句留在输入框里；重试成功后整段换掉它（不接在后面重复）
+    final base = _voiceBaseValue?.text;
+    final partial = widget.asrProvider?.transcript.trim() ?? '';
     _stopVoiceLevelSampling();
     _voiceBaseValue = null;
     _ownsVoiceSession = false;
     _dropVoiceEarly();
     _voiceLevels.clear();
     setState(() {});
-    _offerRetry(audio, holdNetworkFailed);
+    _offerRetry(audio, holdNetworkFailed, base: base, partial: partial);
   }
 
   void _showHoldPanel() {
@@ -2924,18 +3106,20 @@ class _ChatInputBarState extends State<ChatInputBar>
     entry.dispose();
   }
 
-  /// 空输入框上的一层：短按照常把光标放进输入框（弹键盘），按住开始说话。
-  /// 只在输入框是空的、键盘没弹出来（没在打字）、能用语音时才有；有文字或正在打字时
-  /// 长按照旧是选字 / 粘贴。读屏打开时也不加这一层（读屏用麦克风按钮：点一下开始、点“完成”）。
+  /// 空输入框上的一层：短按照常把光标放进输入框（弹键盘 / 保持键盘），按住开始说话。
+  /// 0.2.12：输入框空着时，键盘开着（聚焦在打字）也保留这一层——用户点了输入框弹出键盘后
+  /// 想按住说话，长按照样进入按住说话，并在 [_beginHold] 里立刻收起键盘（之前聚焦就拆层，
+  /// 长按落到输入框的选字 / 粘贴手势上，键盘收不回去）。输入框有字时仍不加层，长按照旧是选字 / 粘贴。
+  /// 读屏打开时两行布局不加这一层（读屏用麦克风按钮：点一下开始、点“完成”）。
   bool _holdLayerWanted(bool showVoiceInput) {
     if (_voiceHoldY != null) return true; // 按着的时候不能拆掉，否则这次手势就丢了
     if (!AipFeatures.voiceInput || AipFeatures.voice) return false;
     // AI Pilot（0.2.10）：AI 正在思考 / 输出时也能按住说话（发送走排队逻辑）。
     if (!showVoiceInput || _composerLocked) return false;
     if (_ownsVoiceSession || _controller.text.isNotEmpty) return false;
-    // 判断不了“是不是正在打字”（没传 focusNode）就不加这一层，免得盖住长按粘贴
+    // 没传 focusNode（判断不了是不是在打字）就不加这一层，免得盖住长按粘贴
     final focus = widget.focusNode;
-    if (focus == null || focus.hasFocus) return false;
+    if (focus == null) return false;
     // 0.2.11：读屏打开时，两行布局（平板 / 桌面）用麦克风按钮，不加按住说话层；
     // 手机胶囊已经删掉了麦克风按钮，读屏用户改用长按输入区（双击并按住）——这一层照样保留。
     if (MediaQuery.maybeAccessibleNavigationOf(context) == true &&
@@ -2990,6 +3174,7 @@ class _ChatInputBarState extends State<ChatInputBar>
     BuildContext context,
     ThemeData theme, {
     required Widget editor,
+    bool dense = false,
   }) {
     final l10n = AppLocalizations.of(context)!;
     final hasInput =
@@ -3008,6 +3193,7 @@ class _ChatInputBarState extends State<ChatInputBar>
               key: const ValueKey('aip-capsule-add'),
               tooltip: l10n.chatInputBarMoreTooltip,
               icon: Lucide.Plus,
+              dense: dense,
               active: widget.moreOpen,
               onTap: _composerLocked ? null : widget.onMore,
               childBuilder: (c) => AnimatedSwitcher(
@@ -3029,6 +3215,7 @@ class _ChatInputBarState extends State<ChatInputBar>
         Padding(
           padding: const EdgeInsetsDirectional.only(end: 6),
           child: _CompactSendButton(
+            dense: dense,
             enabled: hasInput && !_composerLocked && !_hasUnreadyAttachments,
             loading: widget.loading && (!hasInput || _composerLocked),
             onSend: _handleSend,
@@ -3313,20 +3500,22 @@ class _ChatInputBarState extends State<ChatInputBar>
     if (error != null && error.trim().isNotEmpty) {
       final errorObject = asr.errorObject ?? error;
       final early = _voiceEarly;
+      final base = _voiceBaseValue?.text;
+      final partial = asr.transcript.trim();
       if (_isNetworkFailure(errorObject) &&
-          asr.transcript.trim().isEmpty &&
           _voiceHoldY != null &&
           early != null &&
           !early.discarded) {
+        // 0.2.12：按着的时候网络断了（哪怕已经出了半句）：本机照录、面板不收，
+        // 等松手用完整录音给“重试”；已经出来的半句留在输入框，重试成功后整段换掉。
         _holdNetFailed = true;
         _voiceStarting = null;
         scheduleMicrotask(asr.clearError);
         setState(() {});
         return;
       }
-      // 按住说话因为网络没识别出文字：录音留给“重试”
-      final retryAudio =
-          _isNetworkFailure(errorObject) && asr.transcript.trim().isEmpty
+      // 按住说话因为网络没识别出文字 / 断线前只出了半句：录音留给“重试”
+      final retryAudio = _isNetworkFailure(errorObject)
           ? early?.takeRecording()
           : null;
       if (_voiceHoldY != null || _holdDone != _HoldDone.none) _endHoldUi();
@@ -3339,7 +3528,12 @@ class _ChatInputBarState extends State<ChatInputBar>
       _voiceLevels.clear();
       // AI Pilot：我们自己的错误带着完整的中文说明，原样显示；已经识别的文字留在输入框里
       if (retryAudio != null && retryAudio.isNotEmpty) {
-        _offerRetry(retryAudio, holdNetworkFailed);
+        _offerRetry(
+          retryAudio,
+          holdNetworkFailed,
+          base: base,
+          partial: partial,
+        );
       } else {
         _reportVoiceFailure(errorObject);
       }
@@ -3507,8 +3701,9 @@ class _ChatInputBarState extends State<ChatInputBar>
       if (finalWait == null) {
         transcript = await asr.finish();
       } else {
-        // 按住说话：松手后最后一句可能还没定稿，最多等 [finalWait]；
-        // 等不到就用已经出来的文字，这次识别放掉（不让它晚到的结果再改输入框）。
+        // 按住说话：松手前录到的音频已经全部送完、stop 也发出去了（见 [AsrProvider.finish]），
+        // 这里等云端把最后一句定稿，最多等 [finalWait]（0.2.12：7 秒，覆盖中转等后端定稿的
+        // 5 秒 + 1 秒余量 + 网络往返）。等不到不把半句当结果发出去：半句留在输入框，给“重试”。
         final pending = asr.finish();
         transcript = await pending.timeout(
           finalWait,
@@ -3522,16 +3717,20 @@ class _ChatInputBarState extends State<ChatInputBar>
           unawaited(asr.cancel().catchError((Object _) {}));
         }
       }
-      if (superseded()) return;
+      // 识别已经自己结束了（出错 / 断线，[_handleAsrChanged] 已经接手：文字留着、给了重试或提示）
+      if (superseded() || !_ownsVoiceSession) return;
+      final base = _voiceBaseValue?.text;
       _applyVoiceTranscript(transcript);
       final spoken = transcript.trim();
       final detectedSpeech = spoken.isNotEmpty;
+      // 0.2.12：等满了还没等到最后一句（网络太慢）：只出了半句——不算结果、不发送
+      final slowFinal = timedOut && detectedSpeech;
       // 按住说话松手后的过渡（面板正显示“正在发送…”）
       final holdTransition =
           finalWait != null && _holdDone == _HoldDone.sending;
       if (holdTransition) _holdDoneText = spoken;
-      // 按住说话没识别出文字：录音先拿出来留给“重试”（下面结束时会把它清掉）
-      final retryAudio = finalWait != null && !detectedSpeech
+      // 按住说话没识别出文字 / 只等到半句：录音先拿出来留给“重试”（下面结束时会把它清掉）
+      final retryAudio = finalWait != null && (!detectedSpeech || timedOut)
           ? early?.takeRecording()
           : null;
       _voiceBaseValue = null;
@@ -3542,7 +3741,11 @@ class _ChatInputBarState extends State<ChatInputBar>
       _voiceLevels.clear();
       setState(() {});
       _ensureCaretVisible();
-      if (!detectedSpeech) {
+      if (slowFinal) {
+        if (holdTransition) _endHoldTransition();
+        // 半句已经留在输入框里（没发）；重试用整段录音重新识别，成功后整段换掉这半句
+        _offerRetry(retryAudio, holdFinalSlow, base: base, partial: spoken);
+      } else if (!detectedSpeech) {
         if (finalWait != null) {
           if (holdTransition) _endHoldTransition();
           // 按住说话：说清楚这次为什么没发；等不到结果多半是网络不好
@@ -4099,9 +4302,11 @@ class _ChatInputBarState extends State<ChatInputBar>
             if (mounted) _setExpanded(false);
           });
         }
-        // Keep focus on desktop so user can continue typing
+        // Keep focus on desktop so user can continue typing.
+        // 0.2.12：按“运行目标”判断（不是测试宿主机）——手机上发送后不把焦点 / 键盘要回来，
+        // 按住说话松手发送后键盘保持收起。
         try {
-          if (Platform.isMacOS || Platform.isWindows || Platform.isLinux) {
+          if (PlatformUtils.isDesktopTarget) {
             widget.focusNode?.requestFocus();
           }
         } catch (_) {}
@@ -6221,6 +6426,11 @@ class _ChatInputBarState extends State<ChatInputBar>
     final isDesktop = PlatformUtils.isDesktopTarget;
     // AI Pilot（0.2.10）：单行圆角胶囊只在手机上用；桌面平台（含窄窗口）沿用原来的两行布局
     final bool capsuleLayout = isMobileLayout && !isDesktop;
+    // AI Pilot（0.2.12）：手机横屏时输入栏收矮（外间距 4/8 → 2/2，按钮 32 → 28，胶囊内上下留白 2 → 0），
+    // 把高度让给消息区；竖屏、平板、桌面都不变。
+    final bool landscapeCompact =
+        capsuleLayout &&
+        MediaQuery.orientationOf(context) == Orientation.landscape;
     final editorFontSize = isDesktop ? 14 * settings.chatFontScale : 15.0;
     final expandedLayout = _expandedLayout;
     // AI Pilot（0.2.10）：手机上单行圆角胶囊（更圆的角）
@@ -6238,7 +6448,7 @@ class _ChatInputBarState extends State<ChatInputBar>
               padding: EdgeInsetsDirectional.fromSTEB(
                 capsule ? 4.0 : AppSpacing.md,
                 capsule
-                    ? 2.0
+                    ? (landscapeCompact ? 0.0 : 2.0)
                     : (isDesktop
                           ? AppSpacing.xs
                           : AppSpacing.xxs),
@@ -6247,7 +6457,7 @@ class _ChatInputBarState extends State<ChatInputBar>
                           AppSpacing.xs
                     : (capsule ? 4.0 : AppSpacing.md),
                 capsule
-                    ? 2.0
+                    ? (landscapeCompact ? 0.0 : 2.0)
                     : (isDesktop
                           ? AppSpacing.sm
                           : AppSpacing.xs),
@@ -6389,10 +6599,9 @@ class _ChatInputBarState extends State<ChatInputBar>
                                 ),
                           ),
                           border: InputBorder.none,
-                          contentPadding:
-                              const EdgeInsets.symmetric(
-                                vertical: 2,
-                              ),
+                          contentPadding: EdgeInsets.symmetric(
+                            vertical: landscapeCompact ? 0 : 2,
+                          ),
                         ),
                         style: TextStyle(
                           color: theme
@@ -6450,7 +6659,13 @@ class _ChatInputBarState extends State<ChatInputBar>
       );
     }
 
-    return PopScope(
+    // 0.2.12（复评 P2-1）：按住说话的浮层在根 Overlay 里、盖着整屏遮罩；浮层显示期间把输入栏
+    // 自己隐掉（只改不透明度，不拆树、不影响布局和按住说话层的手势命中），否则遮罩下会透出
+    // 被压暗的胶囊端头和发送圆钮轮廓。
+    return Opacity(
+      key: const ValueKey('aip-input-bar-visibility'),
+      opacity: _holdPanel == null ? 1 : 0,
+      child: PopScope(
       canPop: !_isExpanded,
       onPopInvokedWithResult: _handleExpandedPop,
       child: SafeArea(
@@ -6459,11 +6674,11 @@ class _ChatInputBarState extends State<ChatInputBar>
         right: false,
         bottom: true,
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(
+          padding: EdgeInsets.fromLTRB(
             AppSpacing.sm,
-            AppSpacing.xxs,
+            landscapeCompact ? 2 : AppSpacing.xxs,
             AppSpacing.sm,
-            AppSpacing.xs,
+            landscapeCompact ? 2 : AppSpacing.xs,
           ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -6733,6 +6948,7 @@ class _ChatInputBarState extends State<ChatInputBar>
                                             : _buildCapsuleRow(
                                                 context,
                                                 theme,
+                                                dense: landscapeCompact,
                                                 editor: buildEditorStack(
                                                   capsule: true,
                                                 ),
@@ -6944,6 +7160,7 @@ class _ChatInputBarState extends State<ChatInputBar>
             ],
           ),
         ),
+      ),
       ),
     );
   }
@@ -7253,6 +7470,7 @@ class _CompactIconButton extends StatelessWidget {
     this.childBuilder,
     this.badge,
     this.modelIcon = false,
+    this.dense = false,
   });
 
   final IconData icon;
@@ -7264,6 +7482,9 @@ class _CompactIconButton extends StatelessWidget {
   final Widget Function(Color color)? childBuilder;
   final String? badge;
   final bool modelIcon;
+
+  /// 0.2.12：手机横屏紧凑输入栏用（内边距 6 → 4，按钮 32 → 28）。
+  final bool dense;
 
   @override
   Widget build(BuildContext context) {
@@ -7284,7 +7505,7 @@ class _CompactIconButton extends StatelessWidget {
         : iconSize; // enlarge circle a bit more
     final double padding = isModelChild
         ? 1.0
-        : 6.0; // keep total ~30px (2*1 + 28)
+        : (dense ? 4.0 : 6.0); // keep total ~30px (2*1 + 28)
 
     final button = IosIconButton(
       size: isModelChild ? childSize : 20,
@@ -7369,6 +7590,7 @@ class _CompactSendButton extends StatelessWidget {
     this.onStop,
     this.tooltip,
     this.onLongPress,
+    this.dense = false,
   });
 
   final bool enabled;
@@ -7381,6 +7603,9 @@ class _CompactSendButton extends StatelessWidget {
   final Color color;
   final IconData icon;
   final String? tooltip;
+
+  /// 0.2.12：手机横屏紧凑输入栏用（内边距 7 → 5，按钮 32 → 28）。
+  final bool dense;
 
   @override
   Widget build(BuildContext context) {
@@ -7400,7 +7625,7 @@ class _CompactSendButton extends StatelessWidget {
         onTap: loading ? onStop : (enabled ? onSend : null),
         onLongPress: loading || !enabled ? null : onLongPress,
         child: Padding(
-          padding: const EdgeInsets.all(7),
+          padding: EdgeInsets.all(dense ? 5 : 7),
           child: AnimatedSwitcher(
             duration: const Duration(milliseconds: 200),
             transitionBuilder: (child, anim) => ScaleTransition(
@@ -7436,24 +7661,37 @@ enum _HoldZone { none, cancel, toText }
 /// 按住说话松手后的过渡阶段（参考微信）：先“正在发送…”，再“已发送”，然后淡出。
 enum _HoldDone { none, sending, sent, edited }
 
-/// 按住说话浮层的配色（0.2.11）：取消 / 编辑 / 已发送的强调色，在深色遮罩上对比度足够。
-/// 气泡本身用当前主题的主色（colorScheme.primary / onPrimary），和 App 其他部分一致。
+/// 按住说话浮层的配色（0.2.12 评审后）：取消 / 编辑的强调色（胶囊选中时 88% 不透明 + 同色柔光晕）。
+/// 气泡本身和聊天里“自己发的消息”气泡同一套渲染（[buildChatSentBubble]）：
+/// 默认样式 = 主色淡底叠在页面底色上（浅色 ≈#ECEEF4 / 深色 ≈#2A2E3C），文字用 onSurface 系；
+/// 实心 / 磨砂 / 自定义样式跟着用户的聊天气泡设置走。
 class _HoldPalette {
-  static const Color cancel = Color(0xFFFF5A64);
-  static const Color toText = Color(0xFF7C8CFF);
+  static const Color cancel = Color(0xFFF0565F);
+  static const Color toText = Color(0xFF7383F5);
   static const Color card = Color(0xE016171E);
+
+  /// 剩余 10 秒倒计时文字（状态行右侧红字）。
+  static const Color countdown = Color(0xFFFF6B73);
 }
 
 /// 按住说话时盖在整个屏幕上的大面板（不接手势，手势还在输入栏那边）。
-/// 0.2.11 按微信的结构重做、用自己的主题色：
-///   - 上方中间：主题主色的大圆角气泡，显示实时识别文字（还没出字时“说话中…”+ 小波形），
-///     顶行是呼吸聆听点“正在聆听”和等宽计时胶囊，最后 10 秒出红色倒计时胶囊；
-///   - 气泡下面：居中的小胶囊“松手 发送”（滑到取消变红“松手 取消”，滑到编辑变靛蓝“松手 编辑（不发送）”）；
-///   - 底部：和白色大圆同心的深色弧形带 + 嵌在带上的两枚药丸形胶囊按钮「取消」「编辑」，
-///     滑入时胶囊填色放大带光晕、对应半边弧带变色；
-///   - 最下方正中：露出屏幕底部的白色大圆（声波随音量呼吸扩散）；
-///   - 取消松手：气泡里的文字碎成粒子向外飘散淡出（[holdShatter]），气泡同步收起；
-///   - 松手发送 / 编辑：气泡留在原地显示“正在发送… / 已发送 / 已转成文字”，停一下再淡出。
+/// 0.2.12 评审后按「微信直译 · 同色气泡版」重做：
+///   - 遮罩：上 56% → 下 68% 黑，聊天内容隐约可见；
+///   - 上方中间：状态行（● 正在聆听 00:01 + 5 根小波形，12sp 白 66%，居中；最后 10 秒右侧出
+///     红字“还可以说 N 秒”），距气泡 10dp；下面是和聊天里“自己发的消息”气泡同一套渲染的
+///     **内容自适应**气泡（[buildChatSentBubble]，最宽 min(300, w×0.84)，圆角 20，内边距 20/14，
+///     浅色默认 ≈#ECEEF4 底 / #202020 字，深色 ≈#2A2E3C 底 / #F9F9F9 字），两层轻阴影；
+///     显示实时识别文字（200–220ms 缓动逐字追平，单帧最多 2 个字；还没出字时小气泡“说话中…”）；
+///   - 气泡下面 10dp：纯文字「松手 发送」（16sp w600 白 72%，无底无框，带文字投影；滑到取消变
+///     「松手 取消」、滑到编辑变「松手 编辑」，选中时文字提亮并带强调色）；
+///     整组以“标签文字底边 = 屏高 53%”为锚点，气泡向上生长；
+///   - 底部（参照微信截图）：和白色大圆同心的两枚弧形胶囊「取消」「编辑」——胶囊就是弧带本身，
+///     内距大圆 12dp、厚 52、中缝 36，贴着大圆；大圆整面柔和渐变 + 外缘暗影，沟里没有细弧。
+///     滑入哪一枚，那一枚整枚填成强调色（88%）+ 柔光晕（40% blur 12），另一枚压暗到白 10%；
+///   - 最下方正中：露出屏幕底部的白色大圆；
+///   - 取消松手：气泡在前 45% 时长内淡出（缩到 96%），文字碎成粒子（气泡文字色）向上飘散 18–70dp，
+///     标签和底部 120ms 内淡完；
+///   - 松手发送 / 编辑：气泡留在原地换成状态行（28dp 徽标 + 14.5sp w600 状态字），停一下再淡出。
 class _HoldToTalkPanel extends StatefulWidget {
   const _HoldToTalkPanel({
     required this.zone,
@@ -7495,14 +7733,126 @@ class _HoldToTalkPanelState extends State<_HoldToTalkPanel>
     curve: Curves.easeOutCubic,
   );
 
+  // ---- 0.2.12 实时文字平滑显示（逐字缓动追平） ----
+  // 上游的 partial 是一次回来好几个字、整段替换，直接换掉整段看起来“一下子蹦好几个字”。
+  // 这里按字素（grapheme，emoji / 组合字符也算一个）逐字显示（评审 P1-3）：
+  // - 新字用 [holdRevealCatchUp]（220ms）easeOutCubic 追平：前段出得快、尾巴慢慢收，
+  //   不落后真实结果太多；单帧（16ms）最多新增 [holdRevealMaxPerTick]（2）个全角字；
+  // - 一次来很多字时（> 26 个）按 2 字/帧延长一点，保证单帧永远不超过 2 个字；
+  // - 目标文字被上游改写了（错词修正）：保留和屏幕上相同的开头，后面重新逐个出；
+  // - 松手过渡（正在发送 / 已发送 / 已转成文字）和取消碎裂时直接显示完整文字——
+  //   最终结果必须和识别结果逐字一致，碎裂的也是完整的那句。
+  static const Duration holdRevealCatchUp = Duration(milliseconds: 220);
+  static const Duration holdRevealTick = Duration(milliseconds: 16);
+  static const int holdRevealMaxPerTick = 2;
+
+  String _revealTarget = '';
+  List<String> _targetGlyphs = const <String>[];
+  int _shownCount = 0;
+  int _revealFrom = 0;
+  int _revealElapsedMs = 0;
+  int _revealDurationMs = 220;
+  Timer? _revealTimer;
+
+  String get _shownText => _shownCount >= _targetGlyphs.length
+      ? _revealTarget
+      : _targetGlyphs.take(_shownCount).join();
+
+  void _snapReveal(String text) {
+    _revealTimer?.cancel();
+    _revealTimer = null;
+    _revealTarget = text;
+    _targetGlyphs = text.characters.toList(growable: false);
+    _shownCount = _targetGlyphs.length;
+    _revealFrom = _shownCount;
+    _revealElapsedMs = 0;
+  }
+
+  void _syncReveal() {
+    final raw = widget.transcript.trim();
+    if (widget.shatter || widget.done != _HoldDone.none) {
+      _snapReveal(raw);
+      return;
+    }
+    if (raw == _revealTarget) return;
+    final next = raw.characters.toList(growable: false);
+    final shown = _targetGlyphs.take(_shownCount).toList(growable: false);
+    final extended = _isPrefixOf(_targetGlyphs, next);
+    var keep = 0;
+    if (!extended) {
+      while (keep < shown.length &&
+          keep < next.length &&
+          shown[keep] == next[keep]) {
+        keep++;
+      }
+    }
+    _revealTarget = raw;
+    _targetGlyphs = next;
+    _shownCount = extended ? shown.length : keep;
+    _revealFrom = _shownCount;
+    _revealElapsedMs = 0;
+    final remaining = next.length - _shownCount;
+    if (remaining <= 0) {
+      _revealTimer?.cancel();
+      _revealTimer = null;
+      return;
+    }
+    // 单帧最多 2 个字：字太多时把追平时长按 2 字/帧延长；否则固定 220ms。
+    final minTicks = (remaining / holdRevealMaxPerTick).ceil();
+    _revealDurationMs = math.max(
+      holdRevealCatchUp.inMilliseconds,
+      minTicks * holdRevealTick.inMilliseconds,
+    );
+    _revealTimer ??= Timer(holdRevealTick, _revealStep);
+  }
+
+  static bool _isPrefixOf(List<String> prefix, List<String> whole) {
+    if (prefix.length > whole.length) return false;
+    for (var i = 0; i < prefix.length; i++) {
+      if (prefix[i] != whole[i]) return false;
+    }
+    return true;
+  }
+
+  void _revealStep() {
+    _revealTimer = null;
+    if (!mounted) return;
+    final total = _targetGlyphs.length;
+    if (_shownCount >= total) return;
+    _revealElapsedMs += holdRevealTick.inMilliseconds;
+    final t = (_revealElapsedMs / _revealDurationMs).clamp(0.0, 1.0);
+    final eased = Curves.easeOutCubic.transform(t);
+    // 向下取整：最后一个字在缓动尾巴（t≈1，约 220ms）才落定，不会提前收尾
+    final desired = _revealFrom + ((total - _revealFrom) * eased).floor();
+    final advance = (desired - _shownCount).clamp(0, holdRevealMaxPerTick);
+    final nextShown = math.min(total, _shownCount + advance);
+    if (nextShown != _shownCount) {
+      setState(() {
+        _shownCount = nextShown;
+      });
+    }
+    if (_shownCount < total) {
+      _revealTimer = Timer(holdRevealTick, _revealStep);
+    }
+  }
+
   @override
   void initState() {
     super.initState();
     _enter.forward();
+    _snapReveal(widget.transcript.trim());
+  }
+
+  @override
+  void didUpdateWidget(_HoldToTalkPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _syncReveal();
   }
 
   @override
   void dispose() {
+    _revealTimer?.cancel();
+    _revealTimer = null;
     _enter.dispose();
     super.dispose();
   }
@@ -7511,10 +7861,12 @@ class _HoldToTalkPanelState extends State<_HoldToTalkPanel>
   Widget build(BuildContext context) {
     final size = MediaQuery.sizeOf(context);
     final theme = Theme.of(context);
-    final primary = theme.colorScheme.primary;
-    final onPrimary = theme.colorScheme.onPrimary;
+    // 0.2.12：识别气泡和聊天里“自己发的消息”气泡同一套渲染（buildChatSentBubble）：
+    // 默认样式是主色淡底叠在页面底色上（浅色 ≈#ECEEF4 / 深色 ≈#2A2E3C），文字用 onSurface 系；
+    // 实心 / 磨砂 / 自定义样式跟着用户的聊天气泡设置走。
+    final sentBubble = chatSentBubbleColors(context);
+    final bubbleFg = sentBubble.foreground;
     final zone = widget.zone;
-    final transcript = widget.transcript;
     final shatter = widget.shatter;
     final levels = widget.levels;
     final levelsVersion = widget.levelsVersion;
@@ -7526,21 +7878,39 @@ class _HoldToTalkPanelState extends State<_HoldToTalkPanel>
     final recording = done == _HoldDone.none;
     final cancel = recording && zone == _HoldZone.cancel;
     final toTextZone = recording && zone == _HoldZone.toText;
-    final glow = cancel
-        ? _HoldPalette.cancel
-        : toTextZone
-        ? _HoldPalette.toText
-        : primary;
-    // 两枚胶囊按钮的位置固定（只跟屏幕大小有关，不跟手指 / 键盘高度走）：
+    final glow = cancel ? _HoldPalette.cancel : _HoldPalette.toText;
+    // 两枚胶囊按钮的位置固定（只跟屏幕大小、键盘高度有关，不跟手指走）：
     // 取消在底部弧带左侧，“编辑”在右侧，左右对称；命中区就是这两个框（见 holdZoneAt）。
-    final targetsY = _ChatInputBarState.holdTargetsTop(size.height);
-    final cancelX = _ChatInputBarState.holdCancelX(size.width);
-    final toTextX = _ChatInputBarState.holdToTextX(size.width);
+    // 0.2.12：键盘还占着（收起动画中 / 输入法没收完）时，弧带和胶囊整体抬到键盘上方，
+    // 和 _zoneFor 的命中区用同一个 insetBottom；键盘收掉（inset = 0）就落回屏幕底部。
+    final keyboardInset = math.max(
+      0.0,
+      MediaQuery.viewInsetsOf(context).bottom,
+    );
+    // 0.2.12（复评 P2-4）：底部弧带 / 胶囊 / 白色大圆落在系统导航条上沿（不再被黑色导航条裁掉约 23dp，
+    // 大圆完整露出 118dp）；键盘占着时按键盘高度抬，键盘收掉后按系统底栏高度抬。
+    final systemBottomInset = math.max(
+      0.0,
+      MediaQuery.viewPaddingOf(context).bottom,
+    );
+    final bottomInset = math.max(keyboardInset, systemBottomInset);
+    final cancelCenter = _ChatInputBarState.holdCancelCenter(
+      size.width,
+      size.height,
+      insetBottom: bottomInset,
+    );
+    final toTextCenter = _ChatInputBarState.holdToTextCenter(
+      size.width,
+      size.height,
+      insetBottom: bottomInset,
+    );
     final domeW = _ChatInputBarState.holdDomeWidth(size.width);
-    final text = transcript.trim();
+    // 0.2.12：显示的是平滑逐字出字后的文字（松手过渡 / 碎裂时就是完整的目标文字）
+    final text = _shownText;
+    // 0.2.12 评审 P0-4：标签统一为「松手 发送 / 取消 / 编辑」，不再带“（不发送）”
     final label = switch (zone) {
       _HoldZone.cancel => '松手 取消',
-      _HoldZone.toText => '松手 编辑（不发送）',
+      _HoldZone.toText => '松手 编辑',
       _HoldZone.none => '松手 发送',
     };
     final sending = done == _HoldDone.sending;
@@ -7557,14 +7927,15 @@ class _HoldToTalkPanelState extends State<_HoldToTalkPanel>
     final countdownLabel = remaining > 0 && remaining <= 10
         ? '还可以说 $remaining 秒'
         : '';
-    // 气泡文字和取消碎裂（直接 TextPainter 画字）用同一份主题字体，碎裂的字形才和原来的一致
+    // 气泡正文 20sp w600，行高 1.4；和取消碎裂（直接 TextPainter 画字）用同一份样式，
+    // 碎裂的字形才和原来的一致、颜色就是气泡文字色（浅底深字 / 深底浅字）。
     final textStyle = (theme.textTheme.bodyMedium ?? const TextStyle()).merge(
       TextStyle(
         fontSize: 20,
-        height: 1.45,
+        height: 1.4,
         letterSpacing: .1,
-        fontWeight: FontWeight.w500,
-        color: text.isEmpty ? onPrimary.withValues(alpha: .62) : onPrimary,
+        fontWeight: FontWeight.w600,
+        color: text.isEmpty ? bubbleFg.withValues(alpha: .60) : bubbleFg,
       ),
     );
     final cardText = ConstrainedBox(
@@ -7578,125 +7949,99 @@ class _HoldToTalkPanelState extends State<_HoldToTalkPanel>
         ),
       ),
     );
-    // 录音中：呼吸聆听点 + 等宽计时胶囊 / 实时文字 / 细波形 / 倒数 10 秒胶囊（都在主色气泡里）
-    final recordingContent = Column(
+    // 状态行（录音中）：● 正在聆听 00:01 + 5 根小波形，12sp 白 66%，居中；放在气泡上方 10dp。
+    // 计时去掉胶囊底、只留等宽数字；最后 10 秒在右侧出红字“还可以说 N 秒”（不再是描边胶囊）。
+    final statusRow = Row(
       key: const ValueKey('aip-hold-recording'),
       mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisAlignment: MainAxisAlignment.center,
       children: [
-        Row(
-          children: [
-            _HoldLiveDot(
-              key: const ValueKey('aip-hold-live'),
-              color: onPrimary.withValues(alpha: .72),
-            ),
-            const SizedBox(width: 8),
-            Text(
-              '正在聆听',
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-                letterSpacing: .5,
-                height: 1.1,
-                color: onPrimary.withValues(alpha: .66),
-              ),
-            ),
-            const Spacer(),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-              decoration: BoxDecoration(
-                color: onPrimary.withValues(alpha: .10),
-                borderRadius: BorderRadius.circular(999),
-              ),
-              child: Text(
-                elapsedLabel,
-                key: const ValueKey('aip-hold-duration'),
-                style: TextStyle(
-                  fontSize: 12.5,
-                  height: 1.1,
-                  fontFeatures: const [ui.FontFeature.tabularFigures()],
-                  color: onPrimary.withValues(alpha: .62),
-                ),
-              ),
-            ),
-          ],
+        _HoldLiveDot(
+          key: const ValueKey('aip-hold-live'),
+          color: Colors.white.withValues(alpha: .70),
         ),
-        const SizedBox(height: 10),
-        cardText,
-        const SizedBox(height: 8),
-        SizedBox(
-          height: 22,
-          child: ValueListenableBuilder<int>(
-            valueListenable: levelsVersion,
-            builder: (context, _, _) => _VoiceWaveform(
-              key: const ValueKey('aip-hold-wave'),
-              levels: levels,
-              color: onPrimary.withValues(alpha: .55),
-            ),
+        const SizedBox(width: 6),
+        Text(
+          '正在聆听',
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+            letterSpacing: .5,
+            height: 1.2,
+            color: Colors.white.withValues(alpha: .66),
+          ),
+        ),
+        const SizedBox(width: 6),
+        Text(
+          elapsedLabel,
+          key: const ValueKey('aip-hold-duration'),
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+            height: 1.2,
+            fontFeatures: const [ui.FontFeature.tabularFigures()],
+            color: Colors.white.withValues(alpha: .66),
+          ),
+        ),
+        const SizedBox(width: 8),
+        ValueListenableBuilder<int>(
+          valueListenable: levelsVersion,
+          builder: (context, _, _) => _HoldMiniWave(
+            key: const ValueKey('aip-hold-wave'),
+            levels: levels,
+            color: Colors.white.withValues(alpha: .66),
           ),
         ),
         if (countdownLabel.isNotEmpty) ...[
-          const SizedBox(height: 10),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 4),
-              decoration: BoxDecoration(
-                color: _HoldPalette.cancel.withValues(alpha: .16),
-                borderRadius: BorderRadius.circular(999),
-                border: Border.all(
-                  color: _HoldPalette.cancel.withValues(alpha: .42),
-                ),
-              ),
-              child: Text(
-                countdownLabel,
-                key: const ValueKey('aip-hold-countdown'),
-                style: TextStyle(
-                  fontSize: 12,
-                  height: 1.1,
-                  fontWeight: FontWeight.w600,
-                  color: Color.lerp(onPrimary, _HoldPalette.cancel, .65),
-                ),
-              ),
+          const SizedBox(width: 10),
+          Text(
+            countdownLabel,
+            key: const ValueKey('aip-hold-countdown'),
+            style: const TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              height: 1.2,
+              color: _HoldPalette.countdown,
             ),
           ),
         ],
       ],
     );
-    // 松手过渡：圆底状态徽标（转圈 / 勾 / 转文字图标）+ 状态字
+    // 松手过渡：圆底状态徽标（转圈 / 勾 / 转文字图标，28dp）+ 状态字（14.5sp w600）
     final doneContent = Column(
       key: const ValueKey('aip-hold-done'),
       mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+      crossAxisAlignment: CrossAxisAlignment.center,
       children: [
         if (text.isNotEmpty) ...[cardText, const SizedBox(height: 12)],
         Row(
+          mainAxisSize: MainAxisSize.min,
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             AnimatedContainer(
               key: const ValueKey('aip-hold-status-badge'),
               duration: const Duration(milliseconds: 160),
               curve: Curves.easeOut,
-              width: 30,
-              height: 30,
+              width: 28,
+              height: 28,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                color: onPrimary.withValues(alpha: .14),
+                color: bubbleFg.withValues(alpha: .14),
               ),
               child: Center(
                 child: sending
                     ? SizedBox(
-                        width: 15,
-                        height: 15,
+                        width: 14,
+                        height: 14,
                         child: CircularProgressIndicator(
                           strokeWidth: 2,
-                          color: onPrimary,
+                          color: bubbleFg,
                         ),
                       )
                     : Icon(
                         done == _HoldDone.edited ? Lucide.Type : Lucide.Check,
-                        size: 16,
-                        color: onPrimary,
+                        size: 15,
+                        color: bubbleFg,
                       ),
               ),
             ),
@@ -7707,8 +8052,8 @@ class _HoldToTalkPanelState extends State<_HoldToTalkPanel>
               style: TextStyle(
                 fontSize: 14.5,
                 fontWeight: FontWeight.w600,
-                height: 1.1,
-                color: onPrimary.withValues(alpha: .92),
+                height: 1.2,
+                color: bubbleFg.withValues(alpha: .92),
               ),
             ),
           ],
@@ -7716,76 +8061,82 @@ class _HoldToTalkPanelState extends State<_HoldToTalkPanel>
         const SizedBox(height: 2),
       ],
     );
-    final pillColor = cancel
-        ? _HoldPalette.cancel.withValues(alpha: .34)
-        : toTextZone
-        ? _HoldPalette.toText.withValues(alpha: .28)
-        : Colors.black.withValues(alpha: .32);
-    final pillBorder = cancel
-        ? _HoldPalette.cancel.withValues(alpha: .60)
-        : toTextZone
-        ? _HoldPalette.toText.withValues(alpha: .55)
-        : Colors.white.withValues(alpha: .10);
-    // 主色大圆角气泡（微信式）：文字用 onPrimary；碎裂时内容隐藏（保留占位不跳高度）
+    // 内容自适应的同色气泡（评审 P0-1 / P0-2 / P0-3）：
+    // 宽度随内容变（最宽 min(300, w×0.72)，360dp 屏两行文字约 240–260dp），圆角 20，内边距 20/14；底色 / 边框 / 圆角 / 文字色
+    // 都由 buildChatSentBubble 按“自己发的消息”气泡渲染；阴影是两层轻阴影（不再是黑色厚底），
+    // 选中取消 / 编辑时只加 ≤18% 的同色外发光。碎裂时内容隐藏（保留占位不跳高度）。
     final bubble = AnimatedContainer(
       key: const ValueKey('aip-hold-panel'),
       duration: const Duration(milliseconds: 180),
       curve: Curves.easeOut,
-      padding: const EdgeInsets.fromLTRB(18, 16, 18, 14),
       decoration: BoxDecoration(
-        color: primary,
-        borderRadius: BorderRadius.circular(22),
+        borderRadius: BorderRadius.circular(20),
         boxShadow: [
+          // 两层轻阴影（评审 P0-3）：原参数 16% + 18% 在 68% 暗遮罩上仍会显出约 18% 的暗带
+          // （实测气泡底边下方 scrim 95→78），不满足验收 §7-4“阴影边缘对比 ≤ 12%”，
+          // 所以减淡到 8% / 6%（复评 P2-3：10% / 8% 时紧贴下沿 1.5dp 实测约 17%，现在偏移 1dp、
+          // 两层叠加也不超过 14%，实测下沿 ≤ 12%，只留一点浮起感）。
           BoxShadow(
-            color: Colors.black.withValues(alpha: .38),
-            blurRadius: 34,
-            offset: const Offset(0, 16),
+            color: Colors.black.withValues(alpha: .08),
+            blurRadius: 6,
+            offset: const Offset(0, 1),
+          ),
+          BoxShadow(
+            color: Colors.black.withValues(alpha: .06),
+            blurRadius: 20,
+            offset: const Offset(0, 8),
           ),
           if (cancel || toTextZone)
-            BoxShadow(color: glow.withValues(alpha: .30), blurRadius: 30),
+            BoxShadow(color: glow.withValues(alpha: .16), blurRadius: 24),
         ],
       ),
-      child: AnimatedSwitcher(
-        duration: const Duration(milliseconds: 180),
-        switchInCurve: Curves.easeOutCubic,
-        switchOutCurve: Curves.easeInCubic,
-        transitionBuilder: (child, anim) => FadeTransition(
-          opacity: anim,
-          child: SlideTransition(
-            position: Tween<Offset>(
-              begin: const Offset(0, 0.08),
-              end: Offset.zero,
-            ).animate(anim),
-            child: child,
+      child: buildChatSentBubble(
+        context,
+        borderRadius: BorderRadius.circular(20),
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+        child: AnimatedSwitcher(
+          duration: const Duration(milliseconds: 180),
+          switchInCurve: Curves.easeOutCubic,
+          switchOutCurve: Curves.easeInCubic,
+          transitionBuilder: (child, anim) => FadeTransition(
+            opacity: anim,
+            child: SlideTransition(
+              position: Tween<Offset>(
+                begin: const Offset(0, 0.08),
+                end: Offset.zero,
+              ).animate(anim),
+              child: child,
+            ),
           ),
-        ),
-        layoutBuilder: (currentChild, previousChildren) => Stack(
-          alignment: Alignment.center,
-          children: <Widget>[
-            ...previousChildren,
-            if (currentChild != null) currentChild,
-          ],
-        ),
-        child: Opacity(
-          opacity: shatter ? 0 : 1,
-          child: recording ? recordingContent : doneContent,
+          layoutBuilder: (currentChild, previousChildren) => Stack(
+            alignment: Alignment.center,
+            children: <Widget>[
+              ...previousChildren,
+              if (currentChild != null) currentChild,
+            ],
+          ),
+          child: Opacity(
+            opacity: shatter ? 0 : 1,
+            child: recording ? cardText : doneContent,
+          ),
         ),
       ),
     );
-    // 取消碎裂：气泡整体缩放淡出（380ms），文字碎片叠在原来的文字位置上飘散
+    // 取消碎裂（评审 P1-4）：气泡在前 45% 时长内淡出（缩到 96%），文字碎片叠在原来的文字
+    // 位置上向上飘散（18–70dp，气泡文字色）；标签 / 底部 120ms 内淡完。
     final bubbleBlock = Stack(
       clipBehavior: Clip.none,
       children: [
         TweenAnimationBuilder<double>(
           tween: Tween<double>(begin: 0, end: shatter ? 1 : 0),
           duration: shatter
-              ? _ChatInputBarState.holdShatter
+              ? ChatInputBar.debugHoldShatter
               : Duration.zero,
-          curve: Curves.easeOutCubic,
+          curve: const Interval(0, .45, curve: Curves.easeOut),
           builder: (context, t, child) => Transform.scale(
-            scale: 1 - 0.045 * t,
+            scale: 1 - 0.04 * t,
             alignment: Alignment.topCenter,
-            child: Opacity(opacity: 1 - 0.85 * t, child: child),
+            child: Opacity(opacity: 1 - t, child: child),
           ),
           child: bubble,
         ),
@@ -7793,8 +8144,8 @@ class _HoldToTalkPanelState extends State<_HoldToTalkPanel>
           Positioned.fill(
             child: IgnorePointer(
               child: Padding(
-                // 和气泡里实时文字的位置对齐：上内边距 16 + 顶行（约 22）+ 间距 10
-                padding: const EdgeInsets.fromLTRB(18, 48, 18, 14),
+                // 和气泡里实时文字的位置对齐（内边距 20 / 14）
+                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
                 child: _HoldShatterText(
                   key: const ValueKey('aip-hold-shatter'),
                   text: text,
@@ -7806,52 +8157,73 @@ class _HoldToTalkPanelState extends State<_HoldToTalkPanel>
           ),
       ],
     );
-    final labelPill = Center(
-      child: AnimatedContainer(
-        key: const ValueKey('aip-hold-label-pill'),
-        duration: const Duration(milliseconds: 140),
-        curve: Curves.easeOut,
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 7),
-        decoration: BoxDecoration(
-          color: pillColor,
-          borderRadius: BorderRadius.circular(999),
-          border: Border.all(color: pillBorder),
+    // 「松手 发送 / 取消 / 编辑」：纯文字无底无框，16sp w600 白 72%，带文字投影；
+    // 选中取消 / 编辑时文字提亮到 92% 并带强调色（评审 P0-4）。
+    final labelColor = (cancel || toTextZone)
+        ? Color.lerp(Colors.white, glow, .35)!.withValues(alpha: .95)
+        : Colors.white.withValues(alpha: .72);
+    final labelWidget = TweenAnimationBuilder<Color?>(
+      tween: ColorTween(end: labelColor),
+      duration: const Duration(milliseconds: 140),
+      curve: Curves.easeOut,
+      builder: (context, color, _) => Text(
+        label,
+        key: const ValueKey('aip-hold-label'),
+        textAlign: TextAlign.center,
+        maxLines: 1,
+        softWrap: false,
+        style: TextStyle(
+          color: color ?? labelColor,
+          fontSize: 16,
+          height: 1.2,
+          fontWeight: FontWeight.w600,
+          letterSpacing: .3,
+          shadows: [
+            Shadow(
+              color: Colors.black.withValues(alpha: .30),
+              blurRadius: 6,
+            ),
+          ],
         ),
-        child: Text(
-          label,
-          key: const ValueKey('aip-hold-label'),
-          textAlign: TextAlign.center,
-          style: const TextStyle(
-            color: Colors.white,
-            fontSize: 14,
-            height: 1.1,
-            fontWeight: FontWeight.w600,
-          ),
+      ),
+    );
+    // 标签槽固定高度：松手过渡时标签淡出但位置留着，气泡不会往下跳
+    final labelSlot = SizedBox(
+      height: 19.2,
+      child: Center(
+        child: AnimatedOpacity(
+          opacity: recording && !shatter ? 1 : 0,
+          duration: const Duration(milliseconds: 120),
+          curve: Curves.easeOut,
+          child: labelWidget,
         ),
       ),
     );
     final topColumn = Column(
       mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+      crossAxisAlignment: CrossAxisAlignment.center,
       children: [
-        bubbleBlock,
         if (recording) ...[
-          const SizedBox(height: 12),
-          if (shatter)
-            TweenAnimationBuilder<double>(
-              tween: Tween<double>(begin: 0, end: 1),
-              duration: _ChatInputBarState.holdShatter,
-              curve: Curves.easeOutCubic,
-              builder: (context, t, child) =>
-                  Opacity(opacity: 1 - t, child: child),
-              child: labelPill,
-            )
-          else
-            labelPill,
+          AnimatedOpacity(
+            opacity: shatter ? 0 : 1,
+            duration: const Duration(milliseconds: 120),
+            curve: Curves.easeOut,
+            child: statusRow,
+          ),
+          const SizedBox(height: 10),
         ],
+        // 气泡按内容自适应宽（评审 P0-2 / 验收 2）：360dp 宽时最多 360×0.72 ≈ 259dp（两行文字约
+        // 240–260dp），宽屏封顶 300dp；空态“说话中…”是小气泡。
+        ConstrainedBox(
+          constraints: BoxConstraints(
+            maxWidth: math.min(300.0, size.width * .72),
+          ),
+          child: bubbleBlock,
+        ),
+        const SizedBox(height: 10),
+        labelSlot,
       ],
     );
-    final orbTint = Color.lerp(primary, Colors.white, .25)!;
     return AnimatedOpacity(
       opacity: fading ? 0 : 1,
       duration: Duration(milliseconds: fadeMs),
@@ -7860,6 +8232,7 @@ class _HoldToTalkPanelState extends State<_HoldToTalkPanel>
         type: MaterialType.transparency,
         child: Stack(
           children: [
+            // 遮罩（评审 P1-6）：上 56% → 下 68% 黑，聊天内容隐约可见
             Positioned.fill(
               child: DecoratedBox(
                 decoration: BoxDecoration(
@@ -7867,18 +8240,26 @@ class _HoldToTalkPanelState extends State<_HoldToTalkPanel>
                     begin: Alignment.topCenter,
                     end: Alignment.bottomCenter,
                     colors: [
-                      Colors.black.withValues(alpha: .52),
-                      Colors.black.withValues(alpha: .72),
+                      Colors.black.withValues(alpha: .56),
+                      Colors.black.withValues(alpha: .68),
                     ],
                   ),
                 ),
               ),
             ),
-            // 主色气泡 + 下面那句“松手 发送”
+            // 状态行 + 同色气泡 + 下面那句“松手 发送”：整组以“标签文字底边 = 屏高 53%”为锚点，
+            // 气泡向上生长（评审 P0-7）。入场：从 96% 放大 + 上浮 8dp，200ms easeOutCubic。
             Positioned(
-              left: 22,
-              right: 22,
-              top: (size.height * .24).clamp(140.0, 320.0),
+              left: 0,
+              right: 0,
+              // 0.2.12（复评 P2-4）：标签文字底边 = “去掉底部系统导航条的内容高度”的 53%
+              // （411dp 宽的 Pixel 上气泡中心从可见内容的 47.5% 回到约 46.2%）；键盘占着时
+              // 内容高度 = 整屏高度，和原来一致、不跳。Positioned 的 bottom 从屏幕底边量。
+              bottom:
+                  size.height -
+                  (size.height -
+                          math.max(0.0, systemBottomInset - keyboardInset)) *
+                      .53,
               child: Semantics(
                 liveRegion: true,
                 label: text.isNotEmpty
@@ -7886,40 +8267,58 @@ class _HoldToTalkPanelState extends State<_HoldToTalkPanel>
                     : recording
                     ? '$label，$elapsedLabel'
                     : statusLabel,
-                child: FadeTransition(
-                  opacity: _enterCurve,
-                  child: SlideTransition(
-                    position: Tween<Offset>(
-                      begin: const Offset(0, 0.06),
-                      end: Offset.zero,
-                    ).animate(_enterCurve),
-                    child: ScaleTransition(
-                      scale: Tween<double>(
-                        begin: .96,
-                        end: 1,
-                      ).animate(_enterCurve),
-                      child: topColumn,
-                    ),
-                  ),
+                child: AnimatedBuilder(
+                  animation: _enter,
+                  builder: (context, child) {
+                    final t = _enterCurve.value;
+                    return Opacity(
+                      opacity: t,
+                      child: Transform.translate(
+                        offset: Offset(0, 8 * (1 - t)),
+                        child: Transform.scale(
+                          scale: .96 + .04 * t,
+                          child: child,
+                        ),
+                      ),
+                    );
+                  },
+                  child: topColumn,
                 ),
               ),
             ),
-            // 底部（参照微信截图）：一条和白色大圆同心的深色弧形带 + 嵌在带上的两枚胶囊按钮
-            // 「取消」「编辑」+ 最下方正中露出屏幕底部的白色大圆（声波随音量呼吸）。松手 / 碎裂时收起。
+            // 底部（参照微信截图，0.2.12 评审后）：和白色大圆同心的两枚弧形胶囊（就是弧带本身，
+            // 中缝 36、内距大圆 12、厚 52）「取消」「编辑」+ 最下方正中露出屏幕底部的白色大圆。
+            // 胶囊填色 / 光晕画在 _HoldBottomBand 里，这里只叠上文字。松手 / 碎裂时 120ms 收起。
+            // 入场比气泡晚 40ms（200ms 里的后 80%），淡入 + 上浮 12dp。
             Positioned.fill(
               child: IgnorePointer(
                 child: AnimatedOpacity(
                   opacity: recording && !shatter ? 1 : 0,
-                  duration: const Duration(milliseconds: 140),
-                  child: FadeTransition(
-                    opacity: _enterCurve,
+                  duration: const Duration(milliseconds: 120),
+                  curve: Curves.easeOut,
+                  child: AnimatedBuilder(
+                    animation: _enter,
+                    builder: (context, child) {
+                      final t = const Interval(
+                        .2,
+                        1,
+                        curve: Curves.easeOutCubic,
+                      ).transform(_enter.value);
+                      return Opacity(
+                        opacity: t,
+                        child: Transform.translate(
+                          offset: Offset(0, 12 * (1 - t)),
+                          child: child,
+                        ),
+                      );
+                    },
                     child: Stack(
                       clipBehavior: Clip.none,
                       children: [
                         Positioned(
                           left: (size.width - domeW) / 2,
                           width: domeW,
-                          bottom: 0,
+                          bottom: bottomInset,
                           height: _ChatInputBarState.holdBottomHeight,
                           child: _HoldBottomBand(
                             key: const ValueKey('aip-hold-dome'),
@@ -7929,32 +8328,39 @@ class _HoldToTalkPanelState extends State<_HoldToTalkPanel>
                             highlightRight: _HoldPalette.toText,
                             levels: levels,
                             levelsVersion: levelsVersion,
-                            tint: orbTint,
                           ),
                         ),
                         Positioned(
                           left:
-                              cancelX - _ChatInputBarState.holdTargetWidth / 2,
-                          top: targetsY,
+                              cancelCenter.dx -
+                              _ChatInputBarState.holdTargetWidth / 2,
+                          top:
+                              cancelCenter.dy -
+                              _ChatInputBarState.holdTargetHeight / 2,
                           width: _ChatInputBarState.holdTargetWidth,
                           height: _ChatInputBarState.holdTargetHeight,
                           child: _HoldTarget(
                             key: const ValueKey('aip-hold-cancel'),
                             label: '取消',
                             active: zone == _HoldZone.cancel,
+                            dimmed: zone == _HoldZone.toText,
                             color: _HoldPalette.cancel,
                           ),
                         ),
                         Positioned(
                           left:
-                              toTextX - _ChatInputBarState.holdTargetWidth / 2,
-                          top: targetsY,
+                              toTextCenter.dx -
+                              _ChatInputBarState.holdTargetWidth / 2,
+                          top:
+                              toTextCenter.dy -
+                              _ChatInputBarState.holdTargetHeight / 2,
                           width: _ChatInputBarState.holdTargetWidth,
                           height: _ChatInputBarState.holdTargetHeight,
                           child: _HoldTarget(
                             key: const ValueKey('aip-hold-totext'),
                             label: '编辑',
                             active: zone == _HoldZone.toText,
+                            dimmed: zone == _HoldZone.cancel,
                             color: _HoldPalette.toText,
                           ),
                         ),
@@ -8123,10 +8529,12 @@ class _HoldLiveDotState extends State<_HoldLiveDot>
   }
 }
 
-/// 底部弧形区域（参照微信截图）：最下方正中是一个露出屏幕底部的白色大圆（顶部带一点浅灰
-/// 渐变），上方紧贴一条同心的深色弧形带（左右延伸到屏幕边缘）；声波光环随音量从大圆顶部
-/// 呼吸扩散。选中「取消」时弧带左半变红、选中「编辑」时右半变靛蓝。
-class _HoldBottomBand extends StatefulWidget {
+/// 底部弧形区域（参照微信截图，0.2.12 评审后）：最下方正中是一个露出屏幕底部的白色大圆
+/// （整面柔和的纵向渐变 + 外缘一圈暗影做“暗缝”），紧贴大圆外侧（内距 12dp）是两枚同心的弧形
+/// 胶囊（「取消」在左、「编辑」在右，中缝 36），胶囊本身就是弧带——不再另画整弧带、沟里也没有
+/// 细弧。选中哪一枚，就由 [_HoldPill] 把那一枚整枚填成强调色（88%）+ 同色柔光晕（40% blur 12），
+/// 另一枚压暗到白 10%。
+class _HoldBottomBand extends StatelessWidget {
   const _HoldBottomBand({
     super.key,
     required this.activeLeft,
@@ -8135,7 +8543,6 @@ class _HoldBottomBand extends StatefulWidget {
     required this.highlightRight,
     required this.levels,
     required this.levelsVersion,
-    required this.tint,
   });
 
   final bool activeLeft;
@@ -8144,76 +8551,35 @@ class _HoldBottomBand extends StatefulWidget {
   final Color highlightRight;
   final List<double> levels;
   final ValueListenable<int> levelsVersion;
-  final Color tint;
-
-  @override
-  State<_HoldBottomBand> createState() => _HoldBottomBandState();
-}
-
-class _HoldBottomBandState extends State<_HoldBottomBand>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _breath = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 1600),
-  )..repeat();
-
-  @override
-  void dispose() {
-    _breath.dispose();
-    super.dispose();
-  }
 
   @override
   Widget build(BuildContext context) {
     return ValueListenableBuilder<int>(
-      valueListenable: widget.levelsVersion,
+      valueListenable: levelsVersion,
       builder: (context, _, _) {
-        final level = widget.levels.isEmpty
-            ? 0.0
-            : widget.levels.last.clamp(0.0, 1.0);
+        final level = levels.isEmpty ? 0.0 : levels.last.clamp(0.0, 1.0);
         return Stack(
           fit: StackFit.expand,
+          clipBehavior: Clip.none,
           children: [
-            AnimatedBuilder(
-              animation: _breath,
-              builder: (context, _) {
-                final b = Curves.easeInOut.transform(
-                  0.5 - 0.5 * math.cos(_breath.value * 2 * math.pi),
-                );
-                return CustomPaint(
-                  painter: _HoldBottomBandPainter(
-                    breath: b,
-                    level: level,
-                    tint: widget.tint,
-                  ),
-                );
-              },
+            CustomPaint(
+              painter: _HoldBottomBandPainter(level: level),
             ),
-            AnimatedOpacity(
-              opacity: widget.activeLeft ? 1 : 0,
-              duration: const Duration(milliseconds: 160),
-              curve: Curves.easeOut,
-              child: CustomPaint(
-                painter: _HoldBandHalfPainter(
-                  left: true,
-                  color: widget.highlightLeft.withValues(alpha: .40),
-                  edge: widget.highlightLeft.withValues(alpha: .70),
-                ),
-              ),
+            // 两枚弧形胶囊（就是弧带本身）：未选中白 16%，选中整枚填强调色 + 柔光晕，
+            // 对侧压暗到白 10%。
+            _HoldPill(
+              left: true,
+              active: activeLeft,
+              dimmed: activeRight,
+              color: highlightLeft,
             ),
-            AnimatedOpacity(
-              opacity: widget.activeRight ? 1 : 0,
-              duration: const Duration(milliseconds: 160),
-              curve: Curves.easeOut,
-              child: CustomPaint(
-                painter: _HoldBandHalfPainter(
-                  left: false,
-                  color: widget.highlightRight.withValues(alpha: .36),
-                  edge: widget.highlightRight.withValues(alpha: .65),
-                ),
-              ),
+            _HoldPill(
+              left: false,
+              active: activeRight,
+              dimmed: activeLeft,
+              color: highlightRight,
             ),
-            // 声波圆（白色大圆）顶部的中心锚点：随音量呼吸的声波从这里向外扩散
+            // 白色大圆顶部的中心锚点（测试 / 无障碍定位用）
             Positioned(
               left: 0,
               right: 0,
@@ -8233,7 +8599,7 @@ class _HoldBottomBandState extends State<_HoldBottomBand>
   }
 }
 
-/// 白色大圆 + 同心弧带 + 声波光环的几何：都以屏幕底边下方同一个圆心为准。
+/// 白色大圆 + 两枚同心弧形胶囊的几何：都以屏幕底边下方同一个圆心为准。
 class _HoldBottomBandGeometry {
   const _HoldBottomBandGeometry(this.size);
 
@@ -8245,96 +8611,79 @@ class _HoldBottomBandGeometry {
   /// 圆心 Y：在容器底边下方（白色大圆露出 [holdDomeSag] 高）。
   double get cy => h - _ChatInputBarState.holdDomeSag + radius;
   double get radius => _ChatInputBarState.holdDomeRadius(w);
-  double get bandMid => radius + _ChatInputBarState.holdBandGap + _ChatInputBarState.holdBandThickness / 2;
-  double get bandOuter => radius + _ChatInputBarState.holdBandGap + _ChatInputBarState.holdBandThickness;
+
+  /// 弧形胶囊中线半径 / 圆头半径 / 两端圆头圆心所在角（从中线向下量）。
+  double get pillMid => _ChatInputBarState.holdPillMidRadius(w);
+  double get pillCap => _ChatInputBarState.holdPillCapRadius;
+  double get pillStart => _ChatInputBarState.holdPillStartAngle(w);
+  double get pillEnd => _ChatInputBarState.holdPillEndAngle(w);
+
+  /// 弧形胶囊的轮廓：一段同心圆环（内沿 = 中线 - 圆头半径，外沿 = 中线 + 圆头半径）
+  /// + 两端各一个半圆头。左枚从中缝左侧一直伸到屏幕左边缘，右枚镜像。
+  Path pillPath({required bool left}) {
+    final center = Offset(w / 2, cy);
+    final mid = pillMid;
+    final rOuter = mid + pillCap;
+    final rInner = mid - pillCap;
+    // Flutter 画布 0° 朝右、90° 朝下：圆心在屏幕下方，白色大圆顶部是 270°。
+    // 从中线向两侧量 φ：左枚角度减小（270° - φ），右枚角度增大（270° + φ）。
+    final dir = left ? -1.0 : 1.0;
+    final a0 = left ? 3 * math.pi / 2 - pillStart : 3 * math.pi / 2 + pillStart;
+    final a1 = left ? 3 * math.pi / 2 - pillEnd : 3 * math.pi / 2 + pillEnd;
+    final sweep = dir * (pillEnd - pillStart);
+    // 圆头圆心：靠中缝的 c0 和外端的 c1。
+    Offset at(double angle, double radius) =>
+        Offset(center.dx + radius * math.cos(angle), center.dy + radius * math.sin(angle));
+    final c0 = at(a0, mid);
+    final c1 = at(a1, mid);
+    final cap = Rect.fromCircle(center: c0, radius: pillCap);
+    final capEnd = Rect.fromCircle(center: c1, radius: pillCap);
+    return Path()
+      ..arcTo(Rect.fromCircle(center: center, radius: rOuter), a0, sweep, true)
+      ..arcTo(capEnd, a1, dir * math.pi, false)
+      ..arcTo(Rect.fromCircle(center: center, radius: rInner), a1, -sweep, false)
+      ..arcTo(cap, a0 + math.pi, dir * math.pi, false)
+      ..close();
+  }
 }
 
 class _HoldBottomBandPainter extends CustomPainter {
-  _HoldBottomBandPainter({
-    required this.breath,
-    required this.level,
-    required this.tint,
-  });
+  _HoldBottomBandPainter({required this.level});
 
-  final double breath;
   final double level;
-  final Color tint;
 
   @override
   void paint(Canvas canvas, Size size) {
     final g = _HoldBottomBandGeometry(size);
     final center = Offset(g.w / 2, g.cy);
-    // 声波光环：在大圆和弧带之间的空隙里，两圈随呼吸 + 音量扩散的细弧
-    final gap = _ChatInputBarState.holdBandGap;
-    final ring1 = g.radius + gap * (0.30 + 0.35 * breath + 0.30 * level);
-    final ring2 = g.radius + gap * (0.55 + 0.30 * breath + 0.25 * level);
-    canvas.drawArc(
-      Rect.fromCircle(center: center, radius: ring1),
-      math.pi,
-      math.pi,
-      false,
+    final radius = g.radius + 3 * level;
+    // 外缘暗影（评审 P0-5）：black 26% blur 10，向上偏 2dp——在白色大圆外缘形成一圈柔和暗缝；
+    // 大圆和紧贴它的两枚胶囊（内距 12dp）之间就是这道暗缝，不再另画沟槽 / 细弧。
+    canvas.drawCircle(
+      center.translate(0, -2),
+      radius,
       Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2
-        ..color = tint.withValues(
-          alpha: (0.34 * (1 - breath) + 0.30 * level).clamp(0, 1),
-        ),
+        ..color = Colors.black.withValues(alpha: .26)
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 10),
     );
-    canvas.drawArc(
-      Rect.fromCircle(center: center, radius: ring2),
-      math.pi,
-      math.pi,
-      false,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.6
-        ..color = tint.withValues(
-          alpha: (0.22 * (1 - breath) + 0.22 * level).clamp(0, 1),
-        ),
-    );
-    // 深色弧形带：白 14% 半透明，左右延伸到边缘
-    canvas.drawArc(
-      Rect.fromCircle(center: center, radius: g.bandMid),
-      math.pi,
-      math.pi,
-      false,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = _ChatInputBarState.holdBandThickness
-        ..strokeCap = StrokeCap.butt
-        ..color = Colors.white.withValues(alpha: .14),
-    );
-    // 弧带外沿一条很淡的高光，增加层次
-    canvas.drawArc(
-      Rect.fromCircle(center: center, radius: g.bandOuter),
-      math.pi,
-      math.pi,
-      false,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1
-        ..color = Colors.white.withValues(alpha: .10),
-    );
-    // 白色大圆：顶部浅灰渐变到纯白，顶部边缘微微发亮
-    final domeRect = Rect.fromCircle(
-      center: center,
-      radius: g.radius + 3 * level,
-    );
+    // 白色大圆：整面柔和的径向渐变（顶部浅灰 → 中段淡灰白 → 纯白），铺满整个圆，
+    // 不再是顶部一小块径向渐变（那样顶部正中会有一块“灰斑”）。
+    final domeRect = Rect.fromCircle(center: center, radius: radius);
     final domePaint = Paint()
-      ..shader = RadialGradient(
-        center: const Alignment(0, -1),
-        radius: (54 / (2 * g.radius)).clamp(0.05, 0.5),
-        colors: const [
-          Color(0xFFD6D8DF),
-          Color(0xFFF4F5F8),
+      ..shader = const RadialGradient(
+        center: Alignment(0, -1),
+        radius: 1.0,
+        colors: [
+          Color(0xFFD9DCE3),
+          Color(0xFFEEF0F4),
           Color(0xFFFFFFFF),
         ],
-        stops: const [0, .35, 1],
+        stops: [0, .35, 1],
       ).createShader(domeRect);
-    canvas.drawCircle(center, g.radius + 3 * level, domePaint);
+    canvas.drawCircle(center, radius, domePaint);
     canvas.drawCircle(
       center,
-      g.radius + 3 * level,
+      radius,
       Paint()
         ..style = PaintingStyle.stroke
         ..strokeWidth = 1.2
@@ -8344,127 +8693,138 @@ class _HoldBottomBandPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_HoldBottomBandPainter oldDelegate) =>
-      oldDelegate.breath != breath ||
-      oldDelegate.level != level ||
-      oldDelegate.tint != tint;
+      oldDelegate.level != level;
 }
 
-/// 弧带的左半 / 右半高亮（选中取消 / 编辑时）。
-class _HoldBandHalfPainter extends CustomPainter {
-  _HoldBandHalfPainter({
+/// 一枚弧形胶囊（弧带的左半 / 右半）：未选中白 16% 半透明、无描边（对侧选中时压暗到白 10%）；
+/// 选中时整枚渐变到强调色（取消 #F0565F / 编辑 #7383F5，88% 不透明），外圈加同色柔光晕
+/// （40% blur 12），140ms easeOut 过渡。选中态是「整枚胶囊变色」，不再额外画半边弧带。
+class _HoldPill extends StatelessWidget {
+  const _HoldPill({
     required this.left,
+    required this.active,
+    required this.dimmed,
     required this.color,
-    required this.edge,
   });
 
   final bool left;
+  final bool active;
+  final bool dimmed;
   final Color color;
-  final Color edge;
+
+  @override
+  Widget build(BuildContext context) {
+    return TweenAnimationBuilder<double>(
+      tween: Tween<double>(end: dimmed ? 1 : 0),
+      duration: const Duration(milliseconds: 140),
+      curve: Curves.easeOut,
+      builder: (context, dim, _) => TweenAnimationBuilder<double>(
+        tween: Tween<double>(end: active ? 1 : 0),
+        duration: const Duration(milliseconds: 140),
+        curve: Curves.easeOut,
+        builder: (context, t, _) => CustomPaint(
+          key: ValueKey(left ? 'aip-hold-pill-cancel' : 'aip-hold-pill-edit'),
+          painter: _HoldPillPainter(
+            left: left,
+            t: t,
+            dim: dim,
+            color: color,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _HoldPillPainter extends CustomPainter {
+  _HoldPillPainter({
+    required this.left,
+    required this.t,
+    required this.dim,
+    required this.color,
+  });
+
+  final bool left;
+  final double t;
+  final double dim;
+  final Color color;
 
   @override
   void paint(Canvas canvas, Size size) {
     final g = _HoldBottomBandGeometry(size);
-    final center = Offset(g.w / 2, g.cy);
-    final rect = Rect.fromCircle(center: center, radius: g.bandMid);
-    final start = left ? math.pi : 1.5 * math.pi;
-    canvas.drawArc(
-      rect,
-      start,
-      math.pi / 2,
-      false,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = _ChatInputBarState.holdBandThickness
-        ..strokeCap = StrokeCap.butt
-        ..color = color,
-    );
-    // 选中半边再加一道外沿描边
-    final outer = Rect.fromCircle(
-      center: center,
-      radius: g.bandMid + _ChatInputBarState.holdBandThickness / 2 - 0.5,
-    );
-    canvas.drawArc(
-      outer,
-      start,
-      math.pi / 2,
-      false,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.4
-        ..color = edge,
-    );
+    final path = g.pillPath(left: left);
+    if (t > 0.001) {
+      // 选中：先画一层同色柔光晕（只在胶囊外侧，被胶囊本身盖住中间）
+      canvas.drawPath(
+        path,
+        Paint()
+          ..color = color.withValues(alpha: .40 * t)
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 12),
+      );
+    }
+    final idle = Color.lerp(
+      Colors.white.withValues(alpha: .16),
+      Colors.white.withValues(alpha: .10),
+      dim,
+    )!;
+    final fill = Color.lerp(idle, color.withValues(alpha: .88), t)!;
+    canvas.drawPath(path, Paint()..color = fill);
   }
 
   @override
-  bool shouldRepaint(_HoldBandHalfPainter oldDelegate) =>
+  bool shouldRepaint(_HoldPillPainter oldDelegate) =>
       oldDelegate.left != left ||
-      oldDelegate.color != color ||
-      oldDelegate.edge != edge;
+      oldDelegate.t != t ||
+      oldDelegate.dim != dim ||
+      oldDelegate.color != color;
 }
 
-/// 嵌在弧带上的药丸形按钮（「取消」「编辑」）：半透明灰底白字，圆角很大；
-/// 选中时填强调色（取消红 / 编辑靛蓝）+ 轻微放大 + 同色光晕 + 加粗白字。
+/// 弧形胶囊上的文字（「取消」「编辑」）：横向 19dp，未选中白 78% w500（对侧选中时压暗），
+/// 选中 w700 纯白并放大到 1.03（140ms 过渡）；无障碍标签用「松手取消」「松手编辑」。
+/// 胶囊本身由 [_HoldPill] 画在弧带层里，这里只放文字。
 class _HoldTarget extends StatelessWidget {
   const _HoldTarget({
     super.key,
     required this.label,
     required this.active,
+    required this.dimmed,
     required this.color,
   });
 
   final String label;
   final bool active;
+  final bool dimmed;
   final Color color;
 
   @override
   Widget build(BuildContext context) {
-    // 命中框 = 胶囊本身（148×48，见 holdTargetWidth / holdTargetHeight），和画出来的一致。
-    return Center(
-      child: AnimatedScale(
-        scale: active ? 1.05 : 1,
-        duration: const Duration(milliseconds: 150),
-        curve: Curves.easeOutCubic,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 150),
-          curve: Curves.easeOut,
-          width: _ChatInputBarState.holdTargetWidth - 2,
-          height: _ChatInputBarState.holdTargetHeight - 4,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: active
-                ? color.withValues(alpha: .90)
-                : Colors.white.withValues(alpha: .16),
-            borderRadius: BorderRadius.circular(22),
-            border: Border.all(
-              color: active
-                  ? Colors.white.withValues(alpha: .30)
-                  : Colors.white.withValues(alpha: .10),
-            ),
-            boxShadow: active
-                ? [
-                    BoxShadow(
-                      color: color.withValues(alpha: .46),
-                      blurRadius: 24,
-                      offset: const Offset(0, 6),
-                    ),
-                    BoxShadow(
-                      color: color.withValues(alpha: .22),
-                      blurRadius: 6,
-                      spreadRadius: 3,
-                    ),
-                  ]
-                : null,
-          ),
-          child: Text(
-            label,
-            maxLines: 1,
-            softWrap: false,
-            style: TextStyle(
-              color: Colors.white,
-              fontSize: 16,
-              height: 1.1,
-              letterSpacing: .5,
-              fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+    final idle = Colors.white.withValues(alpha: dimmed ? .62 : .78);
+    return Semantics(
+      label: '松手$label',
+      child: ExcludeSemantics(
+        child: Center(
+          child: TweenAnimationBuilder<double>(
+            tween: Tween<double>(end: active ? 1 : 0),
+            duration: const Duration(milliseconds: 140),
+            curve: Curves.easeOut,
+            builder: (context, t, _) => Transform.scale(
+              scale: 1 + .03 * t,
+              child: Text(
+                label,
+                maxLines: 1,
+                softWrap: false,
+                style: TextStyle(
+                  color: Color.lerp(idle, Colors.white, t),
+                  fontSize: 19,
+                  height: 1.1,
+                  letterSpacing: .5,
+                  fontWeight: FontWeight.lerp(
+                    FontWeight.w500,
+                    FontWeight.w700,
+                    t,
+                  ),
+                ),
+              ),
             ),
           ),
         ),
@@ -8473,9 +8833,64 @@ class _HoldTarget extends StatelessWidget {
   }
 }
 
+/// 状态行里的 5 根小波形（评审 P1-2）：2.5dp 宽圆头竖条，高 6–12dp 随音量，最新的一根在最右。
+/// 0.2.12（复评 P2-2）：静止高度 4 → 6、间距 2.5 → 2，静音时读作短竖条，不再像一排省略号“.....”。
+class _HoldMiniWave extends StatelessWidget {
+  const _HoldMiniWave({super.key, required this.levels, required this.color});
 
-/// 取消松手时气泡里的文字“碎掉”：每个字符（按字素簇）从原位置向外飘散、旋转、缩小、淡出，
-/// 外加少量小颗粒；错峰 0–30%，总时长 [_ChatInputBarState.holdShatter]（约 380ms）。
+  final List<double> levels;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return CustomPaint(
+      size: const Size(20.5, 12),
+      painter: _HoldMiniWavePainter(levels: levels, color: color),
+    );
+  }
+}
+
+class _HoldMiniWavePainter extends CustomPainter {
+  _HoldMiniWavePainter({required this.levels, required this.color});
+
+  final List<double> levels;
+  final Color color;
+
+  static const int _bars = 5;
+  static const double _barWidth = 2.5;
+  static const double _gap = 2;
+  static const double _minHeight = 6;
+  static const double _maxHeight = 12;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()..color = color;
+    final centerY = size.height / 2;
+    for (var i = 0; i < _bars; i++) {
+      final sampleIndex = levels.length - _bars + i;
+      final level = sampleIndex >= 0 && sampleIndex < levels.length
+          ? levels[sampleIndex].clamp(0.0, 1.0)
+          : 0.0;
+      final h = _minHeight + (_maxHeight - _minHeight) * level;
+      final x = i * (_barWidth + _gap);
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromLTWH(x, centerY - h / 2, _barWidth, h),
+          const Radius.circular(_barWidth / 2),
+        ),
+        paint,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_HoldMiniWavePainter oldDelegate) => true;
+}
+
+
+/// 取消松手时气泡里的文字“碎掉”：每个字符（按字素簇）从原位置向上飘散 18–70dp、旋转 ±50°、
+/// 缩到 45%、淡出，外加每字 1 颗小颗粒；错峰 0–30%，总时长 [_ChatInputBarState.holdShatter]（约 380ms）。
+/// 字形颜色就是气泡文字色（浅底深字 / 深底浅字，和气泡正文一致）。
 /// 用 CustomPainter 一次画完，不建大量 Widget，也不改变布局（不会跳字 / 重叠）。
 class _HoldShatterText extends StatefulWidget {
   const _HoldShatterText({
@@ -8498,7 +8913,7 @@ class _HoldShatterTextState extends State<_HoldShatterText>
   static const int _maxGlyphs = 120;
   late final AnimationController _controller = AnimationController(
     vsync: this,
-    duration: _ChatInputBarState.holdShatter,
+    duration: ChatInputBar.debugHoldShatter,
   )..forward();
 
   @override
@@ -8621,18 +9036,17 @@ class _ShatterPainter extends CustomPainter {
       final alpha = math.pow(1 - t, 1.4).toDouble();
       if (alpha <= .01) continue;
       final v = g.rect.center - center;
-      final len = v.distance;
-      final dir = len < 1
-          ? Offset(_rand(g.seed, 2) - .5, -.6)
-          : v / len;
-      final dist = 22 + 44 * _rand(g.seed, 3) + 26 * _rand(g.seed, 4);
-      final dx =
-          dir.dx * dist * .85 + (_rand(g.seed, 5) - .5) * 42;
-      final dy =
-          -(10 + 52 * _rand(g.seed, 6)) +
-          dir.dy * dist * .35 +
-          (_rand(g.seed, 7) - .5) * 22;
-      final rot = (_rand(g.seed, 8) - .5) * 2.4 * move;
+      final dir = v.distance < 1 ? -math.pi / 2 : math.atan2(v.dy, v.dx);
+      // 向上偏的扇形散开（评审 P1-4）：位移 18–70dp，横向最多 ±40dp（不压出屏幕），
+      // 旋转 ±50°，缩到 45%。
+      final dist = 18 + 52 * _rand(g.seed, 3);
+      final ang =
+          -math.pi / 2 +
+          (dir + math.pi / 2) * .25 +
+          (_rand(g.seed, 4) - .5) * 1.4;
+      final dx = (math.cos(ang) * dist).clamp(-40.0, 40.0);
+      final dy = math.sin(ang) * dist;
+      final rot = (_rand(g.seed, 8) - .5) * (100 * math.pi / 180) * move;
       final scale = 1 - .55 * move;
       canvas.save();
       canvas.translate(g.rect.center.dx + dx * move, g.rect.center.dy + dy * move);
@@ -8645,22 +9059,15 @@ class _ShatterPainter extends CustomPainter {
       g.painter.paint(canvas, glyphOffset);
       canvas.restore();
       canvas.restore();
-      // 小颗粒：每个字 2 颗，向更远处飘、更快淡出
+      // 小颗粒：每个字 1 颗，跟着往上飘、更快淡出
       dotPaint.color = color.withValues(alpha: alpha * .75);
-      for (var k = 0; k < 2; k++) {
-        final s = 9 + k;
-        final d2 = dist * (1.1 + .7 * _rand(g.seed, s));
-        final px =
-            g.rect.center.dx +
-            dir.dx * d2 * move +
-            (_rand(g.seed, s + 20) - .5) * 30 * move;
-        final py =
-            g.rect.center.dy -
-            (16 + 46 * _rand(g.seed, s + 30)) * move +
-            dir.dy * d2 * .4 * move;
-        final r = (1.4 + 2.2 * _rand(g.seed, s + 40)) * (1 - .45 * move);
-        canvas.drawCircle(Offset(px, py), r, dotPaint);
-      }
+      final px =
+          g.rect.center.dx +
+          dx * 1.1 * move +
+          (_rand(g.seed, 20) - .5) * 12 * move;
+      final py = g.rect.center.dy + dy * 1.05 * move - 6 * move;
+      final r = (1.4 + 1.4 * _rand(g.seed, 21)) * (1 - .45 * move);
+      canvas.drawCircle(Offset(px, py), r, dotPaint);
     }
   }
 

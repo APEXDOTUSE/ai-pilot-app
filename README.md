@@ -5,7 +5,7 @@
 这是 **AI Pilot 安卓客户端** 的源码。AI Pilot 是开源项目 [Kelivo](https://github.com/Chevey339/kelivo)
 的修改版，不是 Kelivo 官方版本。按 Kelivo 的许可证（GNU AGPL-3.0）公开全部源码。
 
-- 本次发布对应 **AI Pilot 安卓版 0.2.11**（`pubspec.yaml` 里的 `0.2.11+25`，标签 `v0.2.11`）。
+- 本次发布对应 **AI Pilot 安卓版 0.2.12**（`pubspec.yaml` 里的 `0.2.12+26`，标签 `v0.2.12`）。
 - 上游基线：Kelivo 提交 `fe41aaf5`（2026-11-22，v1.3.7 之后）。改了哪些文件、什么时间改的，见 [MODIFICATIONS.md](MODIFICATIONS.md)。
 - 桌面版 Pilot Chat 基于同一套代码，其源码会在发布时补充到本仓库。
 - 上游 Kelivo 的原始说明保留在 [README_KELIVO.md](README_KELIVO.md) / [README_KELIVO_ZH_CN.md](README_KELIVO_ZH_CN.md)，
@@ -62,7 +62,7 @@ This is the source code of the **AI Pilot Android app**, a modified version of
 [Kelivo](https://github.com/Chevey339/kelivo). It is not an official Kelivo release.
 It is published under the GNU AGPL-3.0, the same license as Kelivo.
 
-- This release corresponds to **AI Pilot Android 0.2.11** (`0.2.11+25`, tag `v0.2.11`).
+- This release corresponds to **AI Pilot Android 0.2.12** (`0.2.12+26`, tag `v0.2.12`).
 - Upstream base: Kelivo commit `fe41aaf5` (2026-11-22). See [MODIFICATIONS.md](MODIFICATIONS.md) for the list of
   modified files and dates.
 - The Pilot Chat desktop app is built from the same codebase; its source will be added here when it is released.

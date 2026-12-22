@@ -52,31 +52,43 @@ void main() {
     gw = FakeGateway();
   });
 
-  test('服务商只有 Claude 和 GPT 两条，地址写死为网关', () async {
+  test('服务商只有 Claude、GPT、Grok 三条，地址写死为网关', () async {
     await keySession();
     final settings = await newSettings(await createBusinessTestHarness());
 
-    expect(settings.providerConfigs.keys, ['Claude', 'GPT']);
-    expect(settings.providersOrder, ['Claude', 'GPT']);
+    expect(settings.providerConfigs.keys, ['Claude', 'GPT', 'Grok']);
+    expect(settings.providersOrder, ['Claude', 'GPT', 'Grok']);
     final claude = settings.getProviderConfig('Claude');
     final gpt = settings.getProviderConfig('GPT');
+    final grok = settings.getProviderConfig('Grok');
     expect(claude.baseUrl, 'https://claude-gpt.cc/v1');
     expect(gpt.baseUrl, 'https://claude-gpt.cc/v1');
+    expect(grok.baseUrl, 'https://claude-gpt.cc/v1');
     expect(claude.providerType, ProviderKind.claude);
     expect(gpt.providerType, ProviderKind.openai);
+    // 0.2.12：Grok 走 OpenAI 兼容格式，和 GPT 同一套流式接口
+    expect(grok.providerType, ProviderKind.openai);
+    expect(grok.chatPath, '/chat/completions');
     expect(claude.enabled, isTrue);
     expect(gpt.enabled, isTrue);
+    // 没登录 Grok 密钥：Grok 服务商不可用
+    expect(grok.enabled, isFalse);
+    expect(grok.apiKey, isEmpty);
     expect(claude.apiKey, claudeKey);
     expect(gpt.apiKey, gptKey);
     expect(claude.proxyEnabled, isFalse);
     expect(claude.multiKeyEnabled, isFalse);
-    // 真正发请求的地址：Claude 走 Anthropic 原生格式，GPT 走 OpenAI 兼容格式
+    // 真正发请求的地址：Claude 走 Anthropic 原生格式，GPT / Grok 走 OpenAI 兼容格式
     expect(
       resolveRequestUrl(claude, modelId: 'claude-opus-5-5'),
       'https://claude-gpt.cc/v1/messages',
     );
     expect(
       resolveRequestUrl(gpt, modelId: 'gpt-6.1-sol'),
+      'https://claude-gpt.cc/v1/chat/completions',
+    );
+    expect(
+      resolveRequestUrl(grok, modelId: 'grok-4.7'),
       'https://claude-gpt.cc/v1/chat/completions',
     );
   });
@@ -89,6 +101,10 @@ void main() {
       AipConfig.presetClaudeModels,
     );
     expect(settings.getProviderConfig('GPT').models, AipConfig.presetGptModels);
+    expect(
+      settings.getProviderConfig('Grok').models,
+      AipConfig.presetGrokModels,
+    );
   });
 
   test('没有 GPT 密钥时 GPT 服务商不可用', () async {
@@ -114,7 +130,7 @@ void main() {
     expect(stored.contains(gptKey), isFalse);
     expect(stored.contains('sk-'), isFalse);
     final map = jsonDecode(stored) as Map<String, dynamic>;
-    expect(map.keys, ['Claude', 'GPT']);
+    expect(map.keys, ['Claude', 'GPT', 'Grok']);
     expect((map['Claude'] as Map)['apiKey'], '');
     // 内存里的配置仍然带着密钥，聊天请求照常能发
     expect(settings.getProviderConfig('Claude').apiKey, claudeKey);
@@ -144,7 +160,7 @@ void main() {
     );
     final settings = await newSettings(harness);
 
-    expect(settings.providerConfigs.keys, ['Claude', 'GPT']);
+    expect(settings.providerConfigs.keys, ['Claude', 'GPT', 'Grok']);
     final claude = settings.getProviderConfig('Claude');
     expect(claude.baseUrl, AipConfig.apiBase);
     expect(claude.apiKey, claudeKey);
@@ -189,8 +205,8 @@ void main() {
     await settings.removeProviderConfig('Claude');
     expect(settings.providerConfigs.containsKey('Claude'), isTrue);
 
-    await settings.setProvidersOrder(['OpenAI', 'Gemini', 'GPT', 'Claude']);
-    expect(settings.providerConfigs.keys.toSet(), {'Claude', 'GPT'});
+    await settings.setProvidersOrder(['OpenAI', 'Gemini', 'Grok', 'GPT', 'Claude']);
+    expect(settings.providerConfigs.keys.toSet(), {'Claude', 'GPT', 'Grok'});
   });
 
   test('ProviderConfig 的默认地址不再指向任何第三方', () {

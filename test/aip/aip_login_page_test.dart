@@ -179,6 +179,44 @@ void main() {
     expect(session.keyFor(AipApp.gpt), b);
   });
 
+  testWidgets('0.2.12：可以再加第三把密钥（Claude、GPT、Grok 各一把）', (tester) async {
+    const a = 'sk-claude-0123456789abcdef';
+    const b = 'sk-openai-0123456789abcdef';
+    const c = 'sk-grok-0123456789abcdef';
+    gw.keyModels[a] = ['claude-opus-5-5'];
+    gw.keyModels[b] = ['gpt-6.1-sol'];
+    gw.keyModels[c] = ['grok-4.7'];
+    await pumpLogin(tester);
+    await tester.tap(find.text('API 密钥'));
+    await tester.pumpAndSettle();
+    expect(field('aip-login-key3'), findsNothing);
+
+    await tester.tap(find.textContaining('再添加一把'));
+    await tester.pumpAndSettle();
+    expect(field('aip-login-key2'), findsOneWidget);
+    expect(field('aip-login-key3'), findsNothing);
+
+    await tester.tap(find.textContaining('再添加一把'));
+    await tester.pumpAndSettle();
+    expect(field('aip-login-key3'), findsOneWidget);
+    // 最多三把，按钮收起
+    expect(find.textContaining('再添加一把'), findsNothing);
+
+    await tester.enterText(field('aip-login-key1'), a);
+    await tester.enterText(field('aip-login-key2'), b);
+    await tester.enterText(field('aip-login-key3'), c);
+    await tester.ensureVisible(find.text('登录'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('登录'));
+    await tester.pumpAndSettle();
+
+    expect(loggedIn, 1);
+    expect(session.keyMode, isTrue);
+    expect(session.keyFor(AipApp.claude), a);
+    expect(session.keyFor(AipApp.gpt), b);
+    expect(session.keyFor(AipApp.grok), c);
+  });
+
   testWidgets('连不上平台时给出说明', (tester) async {
     gw.offline = true;
     await pumpLogin(tester);

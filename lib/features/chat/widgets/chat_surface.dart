@@ -1,3 +1,4 @@
+// AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-22. See MODIFICATIONS.md.
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -25,6 +26,89 @@ _chatSurfaceStyleSelection(BuildContext context, ChatBubbleStyleTarget target) {
       overrides: const ChatBubbleStyleOverrides(),
     );
   }
+}
+
+/// 0.2.12：聊天里“自己发的消息”气泡最终显示的颜色（背景 + 文字），和聊天消息气泡（user）的
+/// 配色是同一套：默认样式是主色淡底（浅色 8% / 深色 15%）叠在页面底色（surface）上，
+/// 实心 / 磨砂样式用各自解析出来的背景（半透明时同样叠在 surface 上，结果不透明）。
+/// 按住说话的识别气泡用它，和发送出去的气泡是同一个颜色；浮层盖在暗色遮罩上也不会变透。
+({Color background, Color foreground}) chatSentBubbleColors(BuildContext context) {
+  final theme = Theme.of(context);
+  final cs = theme.colorScheme;
+  final isDark = theme.brightness == Brightness.dark;
+  final selection = _chatSurfaceStyleSelection(
+    context,
+    ChatBubbleStyleTarget.user,
+  );
+  if (selection.style == ChatMessageBackgroundStyle.defaultStyle) {
+    final tint = isDark
+        ? cs.primary.withValues(alpha: 0.15)
+        : cs.primary.withValues(alpha: 0.08);
+    return (
+      background: Color.alphaBlend(tint, cs.surface),
+      foreground: cs.onSurface,
+    );
+  }
+  final resolved = resolveBubbleStyle(
+    cs,
+    theme.brightness,
+    selection.style,
+    selection.overrides,
+  );
+  final bg = resolved.background.a < 1
+      ? Color.alphaBlend(resolved.background, cs.surface)
+      : resolved.background;
+  return (background: bg, foreground: resolved.text);
+}
+
+/// 0.2.12：按住说话的识别气泡——直接用聊天里“自己发的消息”气泡同一套渲染
+/// （[buildSharedChatSurface]，target = user）：默认样式是主色淡底叠在页面底色上，实心 / 磨砂 /
+/// 自定义背景 / 圆角 / 文字色全都跟用户的聊天气泡设置走。
+/// 聊天气泡是叠在页面底色（[ColorScheme.surface]）上的；浮层底下是暗色遮罩，所以实心 / 磨砂
+/// （半透明）先在下面垫一层页面底色再叠气泡的底色——合成结果和聊天里看到的一样，不会透出遮罩变暗。
+Widget buildChatSentBubble(
+  BuildContext context, {
+  required Widget child,
+  required BorderRadius borderRadius,
+  required EdgeInsetsGeometry padding,
+}) {
+  final theme = Theme.of(context);
+  final cs = theme.colorScheme;
+  final selection = _chatSurfaceStyleSelection(
+    context,
+    ChatBubbleStyleTarget.user,
+  );
+  if (selection.style == ChatMessageBackgroundStyle.defaultStyle) {
+    // 默认样式：chatSentBubbleColors 已经算出“主色淡底叠在页面底色上”的不透明结果
+    // （浅色 ≈#ECEEF4，深色 ≈#2A2E3C）。
+    return buildSharedChatSurface(
+      context,
+      target: ChatBubbleStyleTarget.user,
+      borderRadius: borderRadius,
+      padding: padding,
+      defaultColor: chatSentBubbleColors(context).background,
+      child: child,
+    );
+  }
+  final resolved = resolveBubbleStyle(
+    cs,
+    theme.brightness,
+    selection.style,
+    selection.overrides,
+  );
+  return DecoratedBox(
+    decoration: BoxDecoration(
+      color: cs.surface,
+      borderRadius: BorderRadius.circular(resolved.radius),
+    ),
+    child: buildSharedChatSurface(
+      context,
+      target: ChatBubbleStyleTarget.user,
+      borderRadius: borderRadius,
+      padding: padding,
+      child: child,
+    ),
+  );
 }
 
 Color chatSurfacePlainTextColor(BuildContext context, {bool isUser = false}) {

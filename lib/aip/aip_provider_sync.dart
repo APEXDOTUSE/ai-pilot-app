@@ -7,11 +7,16 @@ import 'gateway_api.dart';
 
 abstract final class AipProviderSync {
   /// 某个服务商从密钥能用的模型里挑出自己的那部分。
-  /// Claude 只要 claude- 开头的；GPT 要其余的聊天模型。
+  /// Claude 只要 claude- 开头的；Grok 只要 grok 开头的；GPT 要其余的聊天模型
+  /// （gpt- / o 系列 / codex / chatgpt，以及认不出归属的，保持 0.2.11 之前的做法）。
   static List<String> modelsFor(AipApp app, List<String> ids) => [
     for (final id in ids)
       if (!isNonChatModelId(id) &&
-          (app == AipApp.claude ? isClaudeModelId(id) : !isClaudeModelId(id)))
+          switch (app) {
+            AipApp.claude => isClaudeModelId(id),
+            AipApp.gpt => !isClaudeModelId(id) && !isGrokModelId(id),
+            AipApp.grok => isGrokModelId(id),
+          })
         id,
   ];
 

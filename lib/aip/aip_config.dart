@@ -64,10 +64,16 @@ abstract final class AipConfig {
     'AIP_ASR_TOKEN',
   );
 
-  /// 固定的两个服务商（键名同时是界面上的名称）。
+  /// 固定的三个服务商（键名同时是界面上的名称）。
+  /// 0.2.12 起加入第三个：Grok（xAI，走 OpenAI 兼容接口）。
   static const String claudeProviderKey = 'Claude';
   static const String gptProviderKey = 'GPT';
-  static const List<String> providerKeys = [claudeProviderKey, gptProviderKey];
+  static const String grokProviderKey = 'Grok';
+  static const List<String> providerKeys = [
+    claudeProviderKey,
+    gptProviderKey,
+    grokProviderKey,
+  ];
 
   static bool isOurProvider(String key) => providerKeys.contains(key);
 
@@ -94,9 +100,18 @@ abstract final class AipConfig {
     'claude-haiku-4-5-20251001',
   ];
   static const List<String> presetGptModels = ['gpt-6.1-sol'];
+  static const List<String> presetGrokModels = [
+    'grok-4.7',
+    'grok-4.6',
+    'grok-4.5',
+    'grok-4.3',
+    'grok-build-0.1',
+    'grok-composer-2.5-fast',
+  ];
 
   static const String defaultClaudeModel = 'claude-opus-5-5';
   static const String defaultGptModel = 'gpt-6.1-sol';
+  static const String defaultGrokModel = 'grok-4.7';
 
   /// AGPL-3.0：上游项目和我们改造版的源码地址。
   static const String upstreamName = 'Kelivo';

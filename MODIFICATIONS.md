@@ -8,8 +8,8 @@ This repository contains the source of the **AI Pilot Android app**, a modified 
 this file states which files were modified and when.
 
 - 上游基线 / Upstream base: Kelivo commit `fe41aaf5fd54e17a6c1727ba65f3dbeb803daac2` (2026-11-22, after v1.3.7+89)
-- 修改时间 / Modification period: 2026-11-25 – 2026-12-21
-- 对应版本 / Corresponds to: AI Pilot Android 0.2.11 (pubspec `0.2.11+25`, versionCode 2025)
+- 修改时间 / Modification period: 2026-11-25 – 2026-12-22
+- 对应版本 / Corresponds to: AI Pilot Android 0.2.12 (pubspec `0.2.12+26`, versionCode 2026)
 - 修改方 / Modified by: AI Pilot (claude-gpt.cc)
 
 被修改的上游源码文件，第一行（XML 文件在声明之后）都加了一行注释说明“此文件由 Kelivo 修改而来”；
@@ -32,6 +32,7 @@ the lists below are authoritative.
 - 0.2.9：按住说话按微信安卓方式改版（固定位置的取消/转文字目标、松手与取消过渡、太短提示、60 秒上限、触感）；对比回答卡片旁快捷切换、展开/收起不跳动；手机上 Claude 可选带 `claude_code_only` 标记的 Anthropic 分组（分组清单标注需开启“Claude Code 模拟”，默认仍优先不带此标记的分组）。
 - 0.2.10：思考过程默认不显示（设置 → Pilot 配置 → Claude 请求里的“显示思考过程”开关，默认关），首次遇到思考内容时提示一次、可一键开启；开启后思考卡片默认折叠成一行（“思考了 N 秒”），点一下展开、再点折叠。手机输入栏改为单行圆角胶囊（附件、输入、麦克风、发送），会话标题栏显示「模型名 · 强度 ▾」，点开面板可选模型和该模型支持的全部思考强度档位；长按整行输入区进入按住说话；AI 生成中也能语音输入、键盘输入并排队发送。
 - 0.2.11：手机输入栏去掉麦克风按钮，长按输入框即可按住说话；按住说话改成微信式浮层（主题主色大气泡实时显示识别文字、底部“取消 / 编辑”胶囊和白色声波圆），松手取消时文字碎裂消散；修复设置里手动“检查更新”误报“已是最新”以及失败没有提示的问题。
+- 0.2.12：按住说话浮层按设计评审重做（识别气泡与聊天里自己发送的消息气泡同色，底部两枚弧形胶囊“取消 / 编辑”和白色大圆，取消时文字碎裂消散，实时文字逐字平滑出现）；修复键盘收不回去、松手后后半句丢失、弱网下识别出错；松手后继续采集并发送剩余音频；手机横屏压缩标题栏和输入栏；新增 Grok 第三个服务商（账号模式 / 密钥模式、模型列表与设置、模型面板和对比回答）。
 - 去掉对上游作者和第三方服务器的连接（更新检查、内置服务商、内置搜索、模型资料联网更新、在线字体等），去掉 `mobile_scanner` 依赖。
 - 用 `AipFeatures` 开关收起工作区、MCP、工具、技能、搜索、备份、记忆等功能（代码保留）。
 - 更换应用名、包名（`cc.claudegpt.aipilot`，Kotlin/Java 源码目录随之从 `com/psyche/kelivo` 移到 `cc/claudegpt/aipilot`）、图标、启动画面和安卓权限清单。
@@ -49,6 +50,7 @@ hold-to-talk input, a quick layout toggle for answer comparison, and lets Claude
 `claude_code_only` Anthropic groups (labeled as needing "Claude Code simulation");
 0.2.10 hides the thinking process by default (a one-time prompt can enable it; when enabled, thinking is collapsed to one line), replaces the phone input bar with a single rounded capsule row, shows model and thinking strength in the title bar with a picker panel listing all supported strength levels, lets the whole input row start hold-to-talk, and allows voice/text input and queued sending while a reply is streaming;
 0.2.11 removes the microphone button from the phone input bar (long-press the input box to talk), redesigns hold-to-talk as a WeChat-style overlay (large theme-colored bubble with live recognized text, "Cancel / Edit" pills and a white sound-wave circle at the bottom) with a shatter effect when a recording is cancelled, and fixes the manual "Check for updates" in settings (no more false "already up to date" and a message when the check fails);
+0.2.12 redesigns the hold-to-talk overlay after a design review (the recognized-text bubble uses the same colors as the user's own chat bubbles, two arc-shaped "Cancel / Edit" pills and a white circle at the bottom, text shatters when cancelled, live text appears smoothly glyph by glyph); fixes the keyboard not closing, the second half of a phrase being lost on release, and recognition errors on slow networks; keeps capturing and sends the remaining audio after release; compacts the title bar and input bar in phone landscape; and adds Grok as a third provider (account and API-key modes, model list and settings, model panel and answer comparison);
 removes connections to upstream and third-party servers; hides several features behind `AipFeatures`; renames the app, package and
 icons; disables the LICM compiler pass to work around a Dart AOT crash.
 
@@ -63,7 +65,7 @@ icons; disables the LICM compiler pass to work around a Dart AOT crash.
 Internal notes and design documents, upstream `.github/` and an upstream build report are not
 included; none of them is needed to build the app.
 
-## 新增文件 / Added files (124)
+## 新增文件 / Added files (127)
 
 - `android/app/src/main/kotlin/cc/claudegpt/aipilot/AipUpdateInstaller.kt`
 - `android/app/src/main/kotlin/cc/claudegpt/aipilot/KelivoApplication.kt`
@@ -75,6 +77,7 @@ included; none of them is needed to build the app.
 - `docs/aot-null-load-crash.md`
 - `docs/aot-null-load-repro/aot_null_load_repro.dart`
 - `docs/aot-null-load-repro/build_arm64.sh`
+- `integration_test/aip_voice_phone_test.dart`
 - `lib/aip/aip_asr.dart`
 - `lib/aip/aip_background.dart`
 - `lib/aip/aip_bt_mic.dart`
@@ -148,12 +151,14 @@ included; none of them is needed to build the app.
 - `test/aip/aip_conversation_extras_race_test.dart`
 - `test/aip/aip_end_to_end_capture_test.dart`
 - `test/aip/aip_friendly_error_test.dart`
+- `test/aip/aip_grok_test.dart`
 - `test/aip/aip_group_section_test.dart`
 - `test/aip/aip_hold_test.dart`
 - `test/aip/aip_image_entries_test.dart`
 - `test/aip/aip_image_gen_test.dart`
 - `test/aip/aip_image_viewer_test.dart`
 - `test/aip/aip_image_wire_test.dart`
+- `test/aip/aip_landscape_compact_test.dart`
 - `test/aip/aip_login_page_test.dart`
 - `test/aip/aip_logo_test.dart`
 - `test/aip/aip_model_categories_test.dart`
@@ -190,7 +195,7 @@ included; none of them is needed to build the app.
 - `tool/aip/logo/svgpath.py`
 - `tool/aip/rename_l10n.py`
 
-## 修改的上游文件 / Modified upstream files (118)
+## 修改的上游文件 / Modified upstream files (120)
 
 - `android/app/build.gradle.kts`
 - `android/app/src/main/AndroidManifest.xml`
@@ -250,6 +255,7 @@ included; none of them is needed to build the app.
 - `lib/features/chat/pages/image_viewer_page.dart`
 - `lib/features/chat/widgets/bottom_tools_sheet.dart`
 - `lib/features/chat/widgets/chat_message_widget.dart`
+- `lib/features/chat/widgets/chat_surface.dart`
 - `lib/features/chat/widgets/message_more_sheet.dart`
 - `lib/features/home/controllers/active_streaming_message_store.dart`
 - `lib/features/home/controllers/chat_actions.dart`
@@ -303,6 +309,7 @@ included; none of them is needed to build the app.
 - `test/core/services/mobile_background_test.dart`
 - `test/features/chat/pages/image_viewer_draft_test.dart`
 - `test/features/chat/pages/image_viewer_page_test.dart`
+- `test/features/chat/widgets/chat_bubble_style_overrides_test.dart`
 - `test/features/home/controllers/chat_send_race_test.dart`
 - `test/features/home/controllers/stream_controller_content_split_test.dart`
 - `test/features/home/controllers/stream_controller_typewriter_parts_test.dart`

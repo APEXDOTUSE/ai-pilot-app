@@ -20,6 +20,7 @@ import 'package:Kelivo/core/services/asr/asr_audio_capture.dart';
 import 'package:Kelivo/features/home/widgets/chat_input_bar.dart';
 import 'package:Kelivo/l10n/app_localizations.dart';
 import 'package:Kelivo/shared/widgets/snackbar.dart';
+import 'package:Kelivo/theme/chat_bubble_style.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -144,6 +145,11 @@ class _Peer {
   void error(String code) {
     _send({'type': 'error', 'code': code, 'message': '服务端原文'});
     toApp.close();
+  }
+
+  /// 0.2.12：网络断了——没有 done 也没有 error，连接直接没了。
+  void close() {
+    if (!toApp.isClosed) toApp.close();
   }
 
   bool got(String type) => texts.any((t) => t['type'] == type);
@@ -564,6 +570,7 @@ void main() {
 
     final cancelTarget = find.byKey(const ValueKey('aip-hold-cancel'));
     final toTextTarget = find.byKey(const ValueKey('aip-hold-totext'));
+    final dome = find.byKey(const ValueKey('aip-hold-dome'));
 
     /// 按住空输入框，等长按识别出来、连上语音服务。返回手指和语音服务那一头。
     /// 0.2.9：“太短”阈值 1 秒（从手指按下算），这里按住够 1 秒再交给用例。
@@ -603,6 +610,20 @@ void main() {
         .widget<Text>(find.byKey(const ValueKey('aip-hold-status')))
         .data!;
 
+    /// 收到的音频是不是正好第 0～n-1 块、按顺序、一块不少。
+    void expectChunks(_Peer peer, int n) {
+      final bytes = peer.audio.toBytes();
+      expect(
+        bytes.length,
+        n * 4096,
+        reason: '收到 ${bytes.length ~/ 4096} 块，应该是 $n 块',
+      );
+      for (var i = 0; i < n; i++) {
+        expect(bytes[i * 4096], i % 256, reason: '第 $i 块');
+        expect(bytes[i * 4096 + 4095], i % 256, reason: '第 $i 块');
+      }
+    }
+
     testWidgets('按住空输入框：大面板边说边出字，松手等最后一句定稿后发出去；第一次有引导', (tester) async {
       await open(tester);
       // 第一次：输入框里是引导语（0.2.9：文案贴近微信“按住 说话 / 松开 发送 / 上滑 取消”）
@@ -613,10 +634,10 @@ void main() {
       expect(settings.aipHoldTalkHintSeen, isTrue);
       capture.speak(5);
       peer.partial(0, '今天天气');
-      await settle(tester, 2);
+      await settle(tester, 4);
       expect(panelText(tester), '今天天气');
       peer.partial(0, '今天天气不错');
-      await settle(tester, 2);
+      await settle(tester, 4);
       expect(panelText(tester), '今天天气不错');
       await holdLongEnough(tester, finger);
       await settle(tester, 4);
@@ -659,7 +680,7 @@ void main() {
       final (finger, peer) = await holdInput(tester);
       capture.speak(5);
       peer.partial(0, '生成中也能说');
-      await settle(tester, 2);
+      await settle(tester, 4);
       expect(panelText(tester), '生成中也能说');
       await holdLongEnough(tester, finger);
       await settle(tester, 4);
@@ -731,10 +752,10 @@ void main() {
       await open(tester);
       final (finger, peer) = await holdInput(tester);
       peer.partial(0, '先记下来');
-      await settle(tester, 2);
+      await settle(tester, 4);
       await moveToTarget(tester, finger, toTextTarget);
-      expect(find.text('松手 编辑（不发送）'), findsOneWidget);
-      expect(find.text('松手 编辑'), findsOneWidget);
+      expect(find.text('松手 编辑'), findsNWidgets(2), reason: '面板上 + 底部条上（不再带“（不发送）”）');
+      expect(find.textContaining('（不发送）'), findsNothing);
       expect(find.text('编辑'), findsOneWidget, reason: '右侧「编辑」胶囊');
       await holdLongEnough(tester, finger);
       await settle(tester, 4);
@@ -791,22 +812,169 @@ void main() {
       await finishUp(tester);
     });
 
-    testWidgets('按住说话：松手后最后一句 2 秒都没定稿 → 发已经出来的文字', (tester) async {
+    testWidgets('0.2.12 松手后最后一句一直没定稿：不发半句；半句留在输入框，提示网络太慢并带“重试”；重试成功后整段替换半句', (
+      tester,
+    ) async {
       await open(tester);
       final (finger, peer) = await holdInput(tester);
+      capture.speak(4);
       peer.partial(0, '网络有点慢');
-      await settle(tester, 2);
+      await settle(tester, 4);
+      expect(panelText(tester), '网络有点慢');
       await holdLongEnough(tester, finger);
       await settle(tester, 4);
       expect(peer.got('stop'), isTrue);
       expect(sent, isEmpty);
-      // 服务那边一直不回 final / done
-      for (var i = 0; i < 5; i++) {
-        await settle(tester, 6);
-      }
-      expect(sent, hasLength(1));
-      expect(sent.single.text, '网络有点慢');
+      // 服务那边一直不回 final / done：还没到 7 秒时先等
+      await tester.pump(const Duration(seconds: 6));
+      await settle(tester, 1);
+      expect(sent, isEmpty, reason: '还在等最后一句，不提前发半句');
+      expect(find.text('网络太慢，最后一句没确认，未发送'), findsNothing);
+      // 等满 holdFinalWait（7 秒）：半句不算结果，不发送
+      await tester.pump(const Duration(seconds: 1));
+      await settle(tester, 4);
+      expect(sent, isEmpty, reason: '没等到定稿：半句不发');
+      expect(text.text, '网络有点慢', reason: '半句留在输入框，用户看得见');
+      expect(panel, findsNothing);
+      expect(find.text('网络太慢，最后一句没确认，未发送'), findsOneWidget);
+      expect(find.text('重试'), findsOneWidget);
       expect(asr.isActive, isFalse);
+      expect(capture.cancelled, isTrue, reason: '麦克风已经关了');
+      // 重试：整段录音（从按下起 4 块）重新识别
+      await settle(tester, 4); // 提示条滑出来再点
+      await tester.tap(find.text('重试'));
+      await settle(tester, 6);
+      final retryPeer = peers.last;
+      expect(retryPeer, isNot(same(peer)));
+      expect(retryPeer.got('stop'), isTrue);
+      expectChunks(retryPeer, 4);
+      retryPeer.finalText(0, '网络有点慢。');
+      retryPeer.done('stop');
+      await settle(tester);
+      expect(text.text, '网络有点慢。', reason: '整段替换半句，不接在后面重复');
+      expect(sent, isEmpty, reason: '重试的结果放进输入框，等用户确认再发');
+      await finishUp(tester);
+    });
+
+    testWidgets('0.2.12 松手后最后一句 5 秒才定稿（网络慢但没断）：等得到就发定稿后的整句，不算超时', (
+      tester,
+    ) async {
+      await open(tester);
+      final (finger, peer) = await holdInput(tester);
+      capture.speak(3);
+      peer.partial(0, '你是什');
+      await settle(tester, 2);
+      await holdLongEnough(tester, finger);
+      await settle(tester, 4);
+      expect(peer.got('stop'), isTrue);
+      expect(panel, findsOneWidget);
+      expect(panelStatus(tester), '正在发送…');
+      // 云端过了 5 秒才把最后一句定稿
+      await tester.pump(const Duration(seconds: 5));
+      await settle(tester, 2);
+      expect(sent, isEmpty, reason: '还没定稿：继续等，不把半句发出去');
+      expect(panel, findsOneWidget);
+      expect(find.text('网络太慢，最后一句没确认，未发送'), findsNothing);
+      peer.partial(0, '你是什么');
+      await settle(tester, 1);
+      peer.finalText(0, '你是什么模型？');
+      peer.done('stop');
+      await settle(tester);
+      expect(sent.map((s) => s.text), ['你是什么模型？'], reason: '发的是定稿后的整句');
+      expect(text.text, '');
+      expect(asr.isActive, isFalse);
+      await finishUp(tester);
+    });
+
+    testWidgets('0.2.12 松手后尾音里还在说的话也照样送上去：全部音频按顺序发完才发 stop，一块不丢', (
+      tester,
+    ) async {
+      await open(tester);
+      final (finger, peer) = await holdInput(tester);
+      capture.speak(2);
+      await settle(tester, 1);
+      await holdLongEnough(tester, finger);
+      // 松手后 250ms 尾音里还在录
+      capture.speak(2);
+      await settle(tester, 4);
+      expect(peer.got('stop'), isTrue);
+      expect(capture.stopped, isTrue, reason: '尾音之后才停麦克风');
+      expectChunks(peer, 4);
+      peer.finalText(0, '一二三四。');
+      peer.done('stop');
+      await settle(tester);
+      expect(sent.map((s) => s.text), ['一二三四。']);
+      await finishUp(tester);
+    });
+
+    testWidgets('0.2.12 松手后、定稿前断线（只出了半句）：不发半句；半句留在输入框，给“重试”，成功后整段替换', (
+      tester,
+    ) async {
+      await open(tester);
+      final (finger, peer) = await holdInput(tester);
+      capture.speak(3);
+      peer.partial(0, '前面半句');
+      await settle(tester, 2);
+      await holdLongEnough(tester, finger);
+      await settle(tester, 4);
+      expect(peer.got('stop'), isTrue);
+      expect(panelStatus(tester), '正在发送…');
+      peer.close(); // 没有 done 就断了
+      await settle(tester, 4);
+      expect(sent, isEmpty, reason: '断线前只出了半句：不发');
+      expect(text.text, '前面半句');
+      expect(panel, findsNothing);
+      expect(find.text('网络不好，未发送'), findsOneWidget);
+      expect(find.text('重试'), findsOneWidget);
+      expect(asr.isActive, isFalse);
+      await settle(tester, 4);
+      await tester.tap(find.text('重试'));
+      await settle(tester, 6);
+      final retryPeer = peers.last;
+      expectChunks(retryPeer, 3);
+      retryPeer.finalText(0, '前面半句后面还有。');
+      retryPeer.done('stop');
+      await settle(tester);
+      expect(text.text, '前面半句后面还有。', reason: '整段替换半句，不重复');
+      expect(sent, isEmpty);
+      await finishUp(tester);
+    });
+
+    testWidgets('0.2.12 按着的时候网络断了但已经出了半句：面板不收、麦克风照录到松手，松手后用完整录音给“重试”，成功后整段替换半句', (
+      tester,
+    ) async {
+      await open(tester);
+      final (finger, peer) = await holdInput(tester);
+      capture.speak(2);
+      peer.partial(0, '说了一半');
+      await settle(tester, 4);
+      expect(panelText(tester), '说了一半');
+      peer.close(); // 按着的时候断了
+      await settle(tester, 3);
+      expect(panel, findsOneWidget, reason: '按着的时候面板不收');
+      expect(capture.cancelled, isFalse, reason: '麦克风照录');
+      expect(find.text('重试'), findsNothing, reason: '还没松手：先不打扰');
+      expect(text.text, '说了一半');
+      capture.speak(2);
+      await settle(tester, 2);
+      await holdLongEnough(tester, finger);
+      await settle(tester, 4);
+      expect(panel, findsNothing);
+      expect(find.text('网络不好，未发送'), findsOneWidget);
+      expect(find.text('重试'), findsOneWidget);
+      expect(capture.cancelled, isTrue, reason: '松手后才关麦克风');
+      expect(sent, isEmpty);
+      expect(text.text, '说了一半');
+      await settle(tester, 4);
+      await tester.tap(find.text('重试'));
+      await settle(tester, 6);
+      final retryPeer = peers.last;
+      expectChunks(retryPeer, 4);
+      retryPeer.finalText(0, '说了一半接着说完了。');
+      retryPeer.done('stop');
+      await settle(tester);
+      expect(text.text, '说了一半接着说完了。');
+      expect(sent, isEmpty);
       await finishUp(tester);
     });
 
@@ -826,20 +994,6 @@ void main() {
     });
 
     // ------------------------------------------------ 0.2.5 按下就开始录（微信式），前几个字不丢
-
-    /// 收到的音频是不是正好第 0～n-1 块、按顺序、一块不少。
-    void expectChunks(_Peer peer, int n) {
-      final bytes = peer.audio.toBytes();
-      expect(
-        bytes.length,
-        n * 4096,
-        reason: '收到 ${bytes.length ~/ 4096} 块，应该是 $n 块',
-      );
-      for (var i = 0; i < n; i++) {
-        expect(bytes[i * 4096], i % 256, reason: '第 $i 块');
-        expect(bytes[i * 4096 + 4095], i % 256, reason: '第 $i 块');
-      }
-    }
 
     testWidgets('0.2.5 点一下空输入框：按下就开始录，松手（不是按住）整段丢掉，不连服务、不发音频', (tester) async {
       await open(tester);
@@ -1000,7 +1154,7 @@ void main() {
       peer.ready();
       await settle(tester, 2);
       peer.partial(0, '连上以后出字');
-      await settle(tester, 2);
+      await settle(tester, 4);
       expect(panelText(tester), '连上以后出字');
       await holdLongEnough(tester, finger);
       await settle(tester, 4);
@@ -1445,19 +1599,201 @@ void main() {
       await settle(tester, 2);
       expect(asr.isActive, isFalse);
       expect(panel, findsNothing);
-      // 长按把输入框点进去了（在打字）：清空了也还是留给粘贴
-      text.clear();
+      // 长按把输入框点进去了（在打字）；用键盘把字删光（onChanged 触发重建）
+      await tester.enterText(find.byType(TextField), '');
       await tester.pump();
-      expect(holdLayer, findsNothing);
-      // 收起键盘（不在打字）、输入框是空的：又可以按住说话
+      // 0.2.12：输入框空着时，就算还聚焦着（键盘开着）也保留按住说话这一层——
+      // 长按照样进入按住说话并收起键盘；点一下照常是打字
+      expect(holdLayer, findsOneWidget);
+      // 收起键盘（不在打字）、输入框是空的：照样可以按住说话
       FocusManager.instance.primaryFocus?.unfocus();
       await tester.pump();
       expect(holdLayer, findsOneWidget);
-      // 点一下 = 进入打字（键盘弹出来），这时长按留给粘贴
+      // 点一下 = 进入打字（键盘弹出来），输入框还是空的，层留着；长按才是按住说话
       await tester.tap(holdLayer);
       await tester.pump();
-      expect(holdLayer, findsNothing);
+      expect(holdLayer, findsOneWidget);
+      expect(asr.isActive, isFalse);
       await finishUp(tester);
+    });
+
+    // ---------------------------------------------------------------- 0.2.12 键盘 / 焦点
+
+    testWidgets('0.2.12 键盘弹出（聚焦）后长按输入区：进入按住说话并立刻收起键盘；松手发送后键盘保持收起', (
+      tester,
+    ) async {
+      await asPhone(() async {
+        await open(tester);
+        // 点输入区：聚焦打字，键盘弹出来
+        await tester.tap(holdLayer);
+        await tester.pump();
+        final focus = FocusManager.instance.primaryFocus!;
+        expect(focus.hasFocus, isTrue);
+        expect(tester.testTextInput.isVisible, isTrue);
+        // 输入框空着：按住说话这一层还在（0.2.12 之前聚焦就拆层，长按落到选字 / 粘贴上）
+        expect(holdLayer, findsOneWidget);
+        // 键盘占着 300dp：浮层底部弧带 / 胶囊抬到键盘上方（360×780 → 顶边 780-198-300=282）
+        tester.view.viewInsets = const FakeViewPadding(bottom: 900);
+        addTearDown(tester.view.resetViewInsets);
+        await tester.pump();
+        final finger = await tester.startGesture(tester.getCenter(holdLayer));
+        await tester.pump(const Duration(milliseconds: 320));
+        await settle(tester);
+        expect(asr.isListening, isTrue);
+        expect(panel, findsOneWidget);
+        // 进入按住说话：焦点拿掉、输入法明确收起
+        expect(focus.hasFocus, isFalse);
+        expect(tester.testTextInput.isVisible, isFalse);
+        // 键盘还没收完（inset 还在）：胶囊和命中区都在键盘上方，没有被挡住
+        // （0.2.12 弧形胶囊，评审后：360×780 上「取消」文字中心 (61.05, 656.44)，抬 300 → y 356.44）
+        expect(tester.getCenter(cancelTarget).dx, closeTo(61.05, .02));
+        expect(tester.getCenter(cancelTarget).dy, closeTo(356.44, .02));
+        expect(tester.getCenter(toTextTarget).dy, closeTo(356.44, .02));
+        // 整块底部弧形区域（白色大圆 + 弧形胶囊）也一起抬到键盘上方：底边 = 780 - 300
+        expect(tester.getRect(dome).bottom, closeTo(480, .01));
+        // 键盘收掉了：落回屏幕底部
+        tester.view.resetViewInsets();
+        await tester.pump();
+        expect(tester.getCenter(cancelTarget).dy, closeTo(656.44, .02));
+        expect(tester.getCenter(toTextTarget).dy, closeTo(656.44, .02));
+        expect(tester.getRect(dome).bottom, closeTo(780, .01));
+        final peer = peers.last;
+        await tester.pump(const Duration(milliseconds: 720));
+        peer.partial(0, '键盘开着也能说');
+        await settle(tester, 4);
+        expect(panelText(tester), '键盘开着也能说');
+        await holdLongEnough(tester, finger);
+        await settle(tester, 4);
+        expect(panelStatus(tester), '正在发送…');
+        peer.finalText(0, '键盘开着也能说。');
+        peer.done('stop');
+        await settle(tester);
+        expect(sent.map((s) => s.text), ['键盘开着也能说。']);
+        expect(panelStatus(tester), '已发送');
+        // 松手发送后不会把焦点要回来：键盘保持收起
+        expect(focus.hasFocus, isFalse);
+        expect(tester.testTextInput.isVisible, isFalse);
+        await tester.pump(const Duration(milliseconds: 700));
+        await tester.pump(const Duration(milliseconds: 250));
+        await tester.pump();
+        expect(panel, findsNothing);
+        expect(holdLayer, findsOneWidget);
+        await finishUp(tester);
+      });
+    });
+
+    testWidgets('0.2.12 键盘弹出后长按 → 滑到「取消」松手：键盘保持收起，不发送', (tester) async {
+      await asPhone(() async {
+        await open(tester);
+        await tester.tap(holdLayer);
+        await tester.pump();
+        final focus = FocusManager.instance.primaryFocus!;
+        expect(focus.hasFocus, isTrue);
+        expect(tester.testTextInput.isVisible, isTrue);
+        final finger = await tester.startGesture(tester.getCenter(holdLayer));
+        await tester.pump(const Duration(milliseconds: 320));
+        await settle(tester);
+        expect(panel, findsOneWidget);
+        expect(focus.hasFocus, isFalse);
+        final peer = peers.last;
+        await tester.pump(const Duration(milliseconds: 720));
+        peer.partial(0, '不要了');
+        await settle(tester, 2);
+        await moveToTarget(tester, finger, cancelTarget);
+        expect(find.text('松手 取消'), findsNWidgets(2));
+        await holdLongEnough(tester, finger);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 30));
+        expect(
+          find.byKey(const ValueKey('aip-hold-shatter')),
+          findsOneWidget,
+          reason: '取消松手照常播文字碎裂',
+        );
+        await tester.pump(const Duration(milliseconds: 450));
+        await tester.pump();
+        await tester.runAsync(() async {});
+        await tester.pump();
+        expect(panel, findsNothing);
+        expect(sent, isEmpty);
+        expect(text.text, '');
+        expect(focus.hasFocus, isFalse, reason: '取消后不会把焦点要回来');
+        expect(tester.testTextInput.isVisible, isFalse);
+        expect(asr.isActive, isFalse);
+        await finishUp(tester);
+      });
+    });
+
+    testWidgets('0.2.12 键盘弹出后长按 → 滑到「编辑」松手：文字留在输入框、焦点回到输入框继续改', (
+      tester,
+    ) async {
+      await asPhone(() async {
+        await open(tester);
+        await tester.tap(holdLayer);
+        await tester.pump();
+        final focus = FocusManager.instance.primaryFocus!;
+        expect(focus.hasFocus, isTrue);
+        final finger = await tester.startGesture(tester.getCenter(holdLayer));
+        await tester.pump(const Duration(milliseconds: 320));
+        await settle(tester);
+        expect(focus.hasFocus, isFalse);
+        final peer = peers.last;
+        await tester.pump(const Duration(milliseconds: 720));
+        peer.partial(0, '先记下来');
+        await settle(tester, 2);
+        await moveToTarget(tester, finger, toTextTarget);
+        await holdLongEnough(tester, finger);
+        await settle(tester, 4);
+        peer.finalText(0, '先记下来。');
+        peer.done('stop');
+        await settle(tester);
+        expect(panelStatus(tester), '已转成文字');
+        expect(sent, isEmpty);
+        expect(text.text, '先记下来。');
+        // 只有「编辑」才把焦点要回来（键盘弹出来继续改字）
+        expect(focus.hasFocus, isTrue);
+        expect(tester.testTextInput.isVisible, isTrue);
+        await finishUp(tester);
+      });
+    });
+
+    testWidgets('0.2.12 键盘还占着时：底部弧带 / 胶囊抬到键盘上方，命中区跟着抬（旧位置不算）', (
+      tester,
+    ) async {
+      await asPhone(() async {
+        await open(tester);
+        await tester.tap(holdLayer);
+        await tester.pump();
+        tester.view.viewInsets = const FakeViewPadding(bottom: 900);
+        addTearDown(tester.view.resetViewInsets);
+        await tester.pump();
+        final finger = await tester.startGesture(tester.getCenter(holdLayer));
+        await tester.pump(const Duration(milliseconds: 320));
+        await settle(tester);
+        expect(panel, findsOneWidget);
+        // 键盘 300dp 还占着：胶囊文字中心抬到 780-300-118+196.29-234.29·cos(30.52°) ≈ 356.44
+        final lifted = tester.getCenter(cancelTarget);
+        expect(lifted.dy, closeTo(356.44, .02));
+        expect(tester.getCenter(toTextTarget).dy, closeTo(356.44, .02));
+        // 抬上去之后的位置算「取消」
+        await finger.moveTo(lifted);
+        await tester.pump();
+        expect(tester.widget<Text>(panelLabel).data, '松手 取消');
+        // 原来（没抬）的位置不算：键盘挡着的地方不是命中区
+        await finger.moveTo(Offset(lifted.dx, 656.44));
+        await tester.pump();
+        expect(tester.widget<Text>(panelLabel).data, '松手 发送');
+        // 移回抬上去的位置，按住够久再松手 = 取消，不发送
+        await finger.moveTo(lifted);
+        await tester.pump();
+        expect(tester.widget<Text>(panelLabel).data, '松手 取消');
+        await holdLongEnough(tester, finger);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 500));
+        await settle(tester, 2);
+        expect(panel, findsNothing);
+        expect(sent, isEmpty);
+        await finishUp(tester);
+      });
     });
 
     testWidgets('按住麦克风和按住输入框是同一条路：松手发送、上滑取消', (tester) async {
@@ -1895,7 +2231,7 @@ void main() {
       );
     });
 
-    testWidgets('评审验收 2：命中区就是画出来的目标框（框内 = 选中，框外 16px = 不选中），和按下点无关', (
+    testWidgets('评审验收 2：命中区就是画出来的弧形胶囊（胶囊上 = 选中；胶囊外 16px / 两枚之间的中缝 / 靠大圆一侧都不选中），和按下点无关', (
       tester,
     ) async {
       await open(tester);
@@ -1916,20 +2252,29 @@ void main() {
 
       await at(cr.center);
       expect(label(), '松手 取消');
-      // 取消框下边再往外 16px：不算取消
+      // 0.2.12 弧形胶囊：命中区按胶囊形状算——离文字中心 36dp（文字锚点框外、胶囊厚度以内）照样算「取消」
+      await at(cr.center + const Offset(0, 36));
+      expect(label(), '松手 取消');
+      await at(cr.center + const Offset(0, -36));
+      expect(label(), '松手 取消');
+      // 取消锚点框下边再往外 16px（靠白色大圆一侧）：不算取消
       await at(cr.center + Offset(0, cr.height / 2 + 16));
       expect(label(), '松手 发送');
-      // 取消框和编辑框之间：不算任何一边
+      // 取消锚点框上边再往外 16px（胶囊外沿以外）：不算取消
+      await at(cr.center + Offset(0, -(cr.height / 2 + 16)));
+      expect(label(), '松手 发送');
+      // 两枚胶囊之间的中缝正中：不算任何一边
       await at(Offset((cr.right + tr.left) / 2, cr.center.dy));
       expect(label(), '松手 发送');
       await at(tr.center);
-      expect(label(), '松手 编辑（不发送）');
-      // 编辑框上边再往外 16px / 左边再往外 16px：不算编辑
+      expect(label(), '松手 编辑');
+      // 编辑锚点框上边再往外 16px（胶囊外沿以外）：不算编辑
       await at(tr.center + Offset(0, -(tr.height / 2 + 16)));
       expect(label(), '松手 发送');
-      await at(tr.center + Offset(-(tr.width / 2 + 16), 0));
+      // 两枚内圆头之间、比胶囊外沿再高 16px（中缝正上方，屏幕正中）：不算任何一边
+      await at(Offset(tr.center.dx - tr.width / 2 - 43, tr.center.dy - tr.height / 2 - 11));
       expect(label(), '松手 发送');
-      // 回到取消框里松手：取消
+      // 回到取消胶囊上松手：取消
       await at(cr.center);
       expect(label(), '松手 取消');
       await holdLongEnough(tester, finger);
@@ -2256,7 +2601,7 @@ void main() {
         final (finger, peer) = await holdInput(tester);
         capture.speak(5);
         peer.partial(0, '胶囊里按住');
-        await settle(tester, 2);
+        await settle(tester, 4);
         expect(panelText(tester), '胶囊里按住');
         await holdLongEnough(tester, finger);
         await settle(tester, 4);
@@ -2326,135 +2671,299 @@ void main() {
       });
     });
 
-    // ---------------------------------------------------------------- 0.2.11 语音 UI 改版
+    // ---------------------------------------------------------------- 0.2.11 / 0.2.12 语音 UI 改版
 
-    testWidgets('0.2.11 按住说话浮层（微信式）：主色大圆角气泡 + 正在聆听 + 声波圆 + 底部弧形带 + 两枚药丸胶囊「取消 / 编辑」，滑入变色高亮', (
+    /// 气泡表面的最终底色：取气泡子树里最内层带颜色的 DecoratedBox
+    /// （buildChatSentBubble：默认样式就是 buildSharedChatSurface 的 DecoratedBox，颜色是
+    /// 主色淡底叠在页面底色上的不透明结果；实心 / 磨砂是气泡底色叠在垫底的页面底色上）。
+    BoxDecoration bubbleSurface(WidgetTester tester) {
+      final boxes = tester.widgetList<DecoratedBox>(
+        find.descendant(of: panel, matching: find.byType(DecoratedBox)),
+      );
+      BoxDecoration? last;
+      for (final b in boxes) {
+        final d = b.decoration;
+        if (d is BoxDecoration && d.color != null) last = d;
+      }
+      return last!;
+    }
+
+    testWidgets('0.2.12 按住说话浮层（微信直译 · 同色气泡版）：内容自适应的同色气泡 + 上方状态行 + 纯文字标签 + 紧贴大圆的两枚弧形胶囊', (
       tester,
     ) async {
       await open(tester);
       final (finger, peer) = await holdInput(tester);
-      final scheme = Theme.of(
-        tester.element(find.byType(ChatInputBar)),
-      ).colorScheme;
-      // 气泡：主色大圆角（22），文字用 onPrimary
-      final panelCard = find.byKey(const ValueKey('aip-hold-panel'));
-      expect(panelCard, findsOneWidget);
+      final theme = Theme.of(tester.element(find.byType(ChatInputBar)));
+      final scheme = theme.colorScheme;
+      final dark = theme.brightness == Brightness.dark;
+      final sentBg = Color.alphaBlend(
+        scheme.primary.withValues(alpha: dark ? 0.15 : 0.08),
+        scheme.surface,
+      );
+      final screenW = tester.view.physicalSize.width / tester.view.devicePixelRatio;
+      final screenH = tester.view.physicalSize.height / tester.view.devicePixelRatio;
+
+      // ---- 气泡（评审 P0-1 / P0-2 / P0-3）：和聊天里“自己发的消息”气泡同一套渲染
+      expect(panel, findsOneWidget);
+      final surface = bubbleSurface(tester);
+      expect(surface.color, sentBg, reason: '气泡和聊天里自己发的消息气泡同色');
+      expect(surface.color, isNot(scheme.primary), reason: '不再是一整块主色');
+      expect(surface.borderRadius, BorderRadius.circular(20), reason: '圆角 20');
+      // 两层轻阴影，不再是 offset 16 / blur 34 的黑色厚底；在 68% 暗遮罩上 16% + 18% 仍会显出
+      // 约 18% 的暗带（验收 §7-4 要求 ≤ 12%），先减到 10% / 8%，复评 P2-3 再减到 8% / 6%、
+      // 第一层偏移 2 → 1（紧贴下沿 1.5dp 处实测从约 17% 降到 ≤ 12%）
       final deco =
-          tester.widget<AnimatedContainer>(panelCard).decoration!
-              as BoxDecoration;
-      expect(deco.color, scheme.primary, reason: '气泡用我们主题的主色');
-      expect(deco.borderRadius, BorderRadius.circular(22));
+          tester.widget<AnimatedContainer>(panel).decoration! as BoxDecoration;
+      final shadows = deco.boxShadow!;
+      expect(shadows, hasLength(2), reason: '未选中：两层轻阴影');
+      expect(shadows[0].blurRadius, 6);
+      expect(shadows[0].offset, const Offset(0, 1));
+      expect(shadows[0].color.a, closeTo(.08, .01));
+      expect(shadows[1].blurRadius, 20);
+      expect(shadows[1].offset, const Offset(0, 8));
+      expect(shadows[1].color.a, closeTo(.06, .01));
+      expect(
+        shadows[0].color.a + shadows[1].color.a,
+        lessThanOrEqualTo(.14),
+        reason: '两层加起来压在最暗处也只有 14% 以内，遮罩上不出现可见暗带',
+      );
+      // 空态：小气泡“说话中…”（正文 60% 透明度），不是固定全宽卡片
       final textWidget = tester.widget<Text>(
         find.byKey(const ValueKey('aip-hold-text')),
       );
-      expect(textWidget.style!.color!.withValues(alpha: 1), scheme.onPrimary);
+      expect(textWidget.data, '说话中…');
+      expect(textWidget.style!.color!.withValues(alpha: 1), scheme.onSurface);
+      expect(textWidget.style!.color!.a, closeTo(.60, .02));
       expect(textWidget.style!.fontSize, 20);
-      expect(find.text('正在聆听'), findsOneWidget);
+      expect(textWidget.style!.fontWeight, FontWeight.w600);
+      final emptyWidth = tester.getRect(panel).width;
+      expect(emptyWidth, lessThan(160), reason: '空态是小气泡');
+      // 状态行在气泡上方 10dp：● 正在聆听 00:01 + 5 根小波形（12sp 白 66%）；气泡里没有头部行 /
+      // 计时胶囊 / 点状波形
+      final statusRow = find.byKey(const ValueKey('aip-hold-recording'));
+      expect(statusRow, findsOneWidget);
       expect(find.byKey(const ValueKey('aip-hold-live')), findsOneWidget);
       expect(find.byKey(const ValueKey('aip-hold-wave')), findsOneWidget);
-      // 底部：弧形带 + 两枚药丸胶囊按钮 + 最下方白色大圆（声波圆）
-      expect(find.byKey(const ValueKey('aip-hold-dome')), findsOneWidget);
+      expect(find.text('正在聆听'), findsOneWidget);
+      expect(
+        find.descendant(of: panel, matching: find.text('正在聆听')),
+        findsNothing,
+        reason: '“正在聆听”移出气泡，放到上方状态行',
+      );
+      expect(
+        find.descendant(
+          of: panel,
+          matching: find.byKey(const ValueKey('aip-hold-wave')),
+        ),
+        findsNothing,
+        reason: '波形移出气泡',
+      );
+      final bubbleRect = tester.getRect(panel);
+      final rowRect = tester.getRect(statusRow);
+      expect(
+        bubbleRect.top - rowRect.bottom,
+        closeTo(10, .5),
+        reason: '状态行在气泡上方 10dp',
+      );
+      expect(
+        (rowRect.center.dx - screenW / 2).abs(),
+        lessThan(1),
+        reason: '状态行居中',
+      );
+      final listen = tester.widget<Text>(find.text('正在聆听'));
+      expect(listen.style!.fontSize, 12);
+      expect(listen.style!.color, Colors.white.withValues(alpha: .66));
+      final duration = tester.widget<Text>(
+        find.byKey(const ValueKey('aip-hold-duration')),
+      );
+      expect(duration.style!.fontSize, 12);
+      expect(
+        duration.style!.color,
+        Colors.white.withValues(alpha: .66),
+        reason: '计时去掉胶囊底，和状态行同色',
+      );
+      // 标签：纯文字无底无框，16sp w600 白 72%，带文字投影，在气泡下方 10dp
+      expect(
+        find.byKey(const ValueKey('aip-hold-label-pill')),
+        findsNothing,
+        reason: '不再有黑胶囊底',
+      );
+      expect(find.text('松手 发送'), findsOneWidget);
+      final label = tester.widget<Text>(panelLabel);
+      expect(label.data, '松手 发送');
+      expect(label.style!.fontSize, 16);
+      expect(label.style!.fontWeight, FontWeight.w600);
+      expect(label.style!.color, Colors.white.withValues(alpha: .72));
+      expect(label.style!.shadows, isNotEmpty, reason: '文字投影');
+      expect(label.style!.shadows!.first.blurRadius, 6);
+      final labelRect = tester.getRect(panelLabel);
+      expect(
+        labelRect.top - bubbleRect.bottom,
+        closeTo(10, .5),
+        reason: '标签在气泡下方 10dp',
+      );
+      // 位置锚点（评审 P0-7 / 验收 3）：标签文字底边 = 屏高 53%（413.4dp）；空态气泡中心在
+      // 屏高 40–47%；标签底边到胶囊外沿顶留白 170–200dp
+      expect(labelRect.bottom, closeTo(screenH * .53, .6), reason: '标签底边 = 屏高 53%');
+      final centerPct = bubbleRect.center.dy / screenH;
+      expect(
+        centerPct,
+        inInclusiveRange(.40, .47),
+        reason: '空态气泡中心在屏高 40–47%',
+      );
+      const pillOuterTop = 780 - 118 - 12 - 52;
+      expect(
+        pillOuterTop - labelRect.bottom,
+        inInclusiveRange(170, 200),
+        reason: '标签底边到胶囊外沿顶的留白 170–200dp',
+      );
+      // 底部（评审 P0-5 / P0-6 / P1-1）：白色大圆 + 紧贴它的两枚弧形胶囊
+      expect(dome, findsOneWidget);
+      expect(find.byKey(const ValueKey('aip-hold-pill-cancel')), findsOneWidget);
+      expect(find.byKey(const ValueKey('aip-hold-pill-edit')), findsOneWidget);
       expect(find.byKey(const ValueKey('aip-hold-mic')), findsOneWidget);
-      final screenW = tester.view.physicalSize.width / tester.view.devicePixelRatio;
       final cancelCenter = tester.getCenter(cancelTarget);
       final toTextCenter = tester.getCenter(toTextTarget);
       expect(cancelCenter.dx, lessThan(screenW / 2), reason: '取消在左');
       expect(toTextCenter.dx, greaterThan(screenW / 2), reason: '编辑在右');
       expect(cancelCenter.dy, toTextCenter.dy);
-      expect(tester.getCenter(find.byKey(const ValueKey('aip-hold-mic'))).dx,
-          closeTo(screenW / 2, 1), reason: '声波圆在屏幕正中');
-      expect(find.text('取消'), findsOneWidget);
-      expect(find.text('编辑'), findsOneWidget);
-      // 0.2.11（按微信截图修正）：底部是弧形带 + 两枚横向药丸形胶囊按钮（不是扇形 / 圆形），白字、半透明灰底
-      BoxDecoration pillDeco(Finder target) {
-        final box = find.descendant(
-          of: target,
-          matching: find.byType(AnimatedContainer),
-        );
-        return tester.widget<AnimatedContainer>(box).decoration! as BoxDecoration;
-      }
-
+      // 360×780：sag 118 → R≈196.29、中线半径≈234.29、中缝 36、内距 12、厚 52；
+      // 两枚文字正中 (61.05, 656.44) / (298.95, 656.44)；胶囊外沿顶 = 780-118-12-52 = 598
+      expect(cancelCenter.dx, closeTo(61.05, .05));
+      expect(cancelCenter.dy, closeTo(656.44, .05));
+      expect(toTextCenter.dx, closeTo(screenW - 61.05, .05));
+      final domeRect = tester.getRect(dome);
+      expect(domeRect.bottom, closeTo(screenH, .01));
+      expect(domeRect.top, closeTo(pillOuterTop - 16, .01), reason: '容器顶到胶囊外沿留 16dp');
+      expect(
+        tester.getCenter(find.byKey(const ValueKey('aip-hold-mic'))).dx,
+        closeTo(screenW / 2, 1),
+        reason: '声波圆在屏幕正中',
+      );
+      // 胶囊文字：19sp w500 白 78%（未选中），没有图标；无障碍标签「松手取消 / 松手编辑」
       for (final target in [cancelTarget, toTextTarget]) {
-        final deco = pillDeco(target);
-        expect(deco.borderRadius, BorderRadius.circular(22), reason: '药丸形大圆角');
-        expect(deco.color, Colors.white.withValues(alpha: .16), reason: '半透明灰胶囊底');
-        final label = tester.widget<Text>(
+        final pillLabel = tester.widget<Text>(
           find.descendant(of: target, matching: find.byType(Text)),
         );
-        expect(label.style!.color, Colors.white);
+        expect(pillLabel.style!.fontSize, 19);
+        expect(pillLabel.style!.letterSpacing, .5);
+        expect(pillLabel.style!.fontWeight, FontWeight.w500, reason: '未选中 w500');
+        expect(pillLabel.style!.color!.withValues(alpha: 1), Colors.white);
+        expect(pillLabel.style!.color!.a, closeTo(.78, .01), reason: '未选中白 78%');
         expect(
           find.descendant(of: target, matching: find.byType(Icon)),
           findsNothing,
           reason: '胶囊按钮只有文字，没有图标',
         );
       }
-      final cancelRect = tester.getRect(cancelTarget);
-      final toTextRect = tester.getRect(toTextTarget);
-      expect(cancelRect.width, greaterThan(cancelRect.height * 2.5), reason: '横向胶囊');
-      expect(toTextRect.width, cancelRect.width);
-      expect(toTextRect.height, cancelRect.height);
-
-      Color pillColor() {
-        final c = tester.widget<AnimatedContainer>(
-          find.byKey(const ValueKey('aip-hold-label-pill')),
-        );
-        return (c.decoration! as BoxDecoration).color!;
-      }
-
-      final idleColor = pillColor();
-      final idleHue = HSLColor.fromColor(idleColor);
-      expect(idleHue.saturation, lessThan(0.2), reason: '默认是深色半透明胶囊');
-      expect(tester.widget<Text>(panelLabel).data, '松手 发送');
-
+      List<String?> semLabels(Finder target) => tester
+          .widgetList<Semantics>(
+            find.descendant(of: target, matching: find.byType(Semantics)),
+          )
+          .map((s) => s.properties.label)
+          .toList();
+      expect(semLabels(cancelTarget), contains('松手取消'));
+      expect(semLabels(toTextTarget), contains('松手编辑'));
+      // 胶囊状态直接读 _HoldTarget / _HoldPill 的公开字段：画出来的弧形胶囊由弧带层的
+      // _HoldPill 负责（未选中白 16%、选中强调色 88% + 柔光晕 40% blur 12、对侧压暗白 10%）
+      dynamic targetState(Finder target) => tester.widget(target);
+      expect(targetState(cancelTarget).active, isFalse);
+      expect(targetState(toTextTarget).active, isFalse);
+      expect(targetState(cancelTarget).color, const Color(0xFFF0565F));
+      expect(targetState(toTextTarget).color, const Color(0xFF7383F5));
+      final cancelPill = tester.widget<CustomPaint>(
+        find.byKey(const ValueKey('aip-hold-pill-cancel')),
+      );
+      expect((cancelPill.painter as dynamic).t, 0.0, reason: '未选中');
+      expect((cancelPill.painter as dynamic).dim, 0.0, reason: '对侧也没选中');
+      // 实时文字：出字后气泡宽度随内容变（两行约 236–260dp），文字用 onSurface 正文色
+      peer.partial(0, '今天下午三点开会，记得带上资料');
+      await settle(tester, 4);
+      expect(panelText(tester), '今天下午三点开会，记得带上资料');
+      final twoLineWidth = tester.getRect(panel).width;
+      expect(
+        twoLineWidth,
+        inInclusiveRange(236, 260),
+        reason: '两行气泡宽 236–260dp（360dp 屏）',
+      );
+      expect(twoLineWidth, greaterThan(emptyWidth), reason: '宽度随内容变化');
+      final body = tester.widget<Text>(find.byKey(const ValueKey('aip-hold-text')));
+      expect(body.style!.color!.withValues(alpha: 1), scheme.onSurface);
+      expect(body.style!.color!.a, 1);
+      // 滑到「取消」：标签纯文字变亮带红色（无底无框）；气泡只加 ≤18% 的红色外发光；
+      // 左枚整枚变红（88%），右枚压暗到白 10%
       await moveToTarget(tester, finger, cancelTarget);
       await tester.pump(const Duration(milliseconds: 200));
       expect(tester.widget<Text>(panelLabel).data, '松手 取消');
-      final cancelColor = pillColor();
-      final cancelHsl = HSLColor.fromColor(cancelColor);
-      expect(cancelColor, isNot(idleColor));
+      final cancelLabel = tester.widget<Text>(panelLabel);
+      final cancelHsl = HSLColor.fromColor(cancelLabel.style!.color!);
       expect(
         cancelHsl.hue < 25 || cancelHsl.hue > 330,
         isTrue,
-        reason: '取消：红色系高亮（hue=${cancelHsl.hue}）',
+        reason: '标签选中时带取消强调色',
       );
-      expect(cancelHsl.saturation, greaterThan(0.5));
-      final cancelCap = HSLColor.fromColor(pillDeco(cancelTarget).color!);
+      expect(cancelLabel.style!.color!.a, closeTo(.95, .01), reason: '选中时提亮');
+      final cancelDeco =
+          tester.widget<AnimatedContainer>(panel).decoration! as BoxDecoration;
+      expect(cancelDeco.boxShadow, hasLength(3), reason: '选中时多一层同色外发光');
       expect(
-        cancelCap.hue < 25 || cancelCap.hue > 330,
-        isTrue,
-        reason: '选中时「取消」胶囊变红（hue=${cancelCap.hue}）',
+        cancelDeco.boxShadow!.last.color.a,
+        lessThanOrEqualTo(.18),
+        reason: '气泡光晕 ≤ 18%',
       );
-      expect(cancelCap.saturation, greaterThan(0.5));
+      expect(targetState(cancelTarget).active, isTrue);
+      expect(targetState(toTextTarget).active, isFalse);
+      expect(targetState(cancelTarget).dimmed, isFalse);
+      expect(targetState(toTextTarget).dimmed, isTrue, reason: '选中取消时对侧压暗');
       expect(
-        pillDeco(toTextTarget).color,
-        Colors.white.withValues(alpha: .16),
-        reason: '没选中的「编辑」胶囊保持灰色',
+        tester
+            .widget<Text>(
+              find.descendant(of: cancelTarget, matching: find.byType(Text)),
+            )
+            .style!
+            .fontWeight,
+        FontWeight.w700,
+        reason: '选中 w700',
       );
-
+      expect(
+        tester
+            .widget<Text>(
+              find.descendant(of: toTextTarget, matching: find.byType(Text)),
+            )
+            .style!
+            .color!
+            .a,
+        closeTo(.62, .01),
+        reason: '对侧文字也压暗',
+      );
+      final activeCancelPill = tester.widget<CustomPaint>(
+        find.byKey(const ValueKey('aip-hold-pill-cancel')),
+      );
+      final activeEditPill = tester.widget<CustomPaint>(
+        find.byKey(const ValueKey('aip-hold-pill-edit')),
+      );
+      expect((activeCancelPill.painter as dynamic).t, 1.0);
+      expect((activeEditPill.painter as dynamic).dim, 1.0);
+      // 滑到「编辑」：文案「松手 编辑」（不带“（不发送）”），靛蓝系
       await moveToTarget(tester, finger, toTextTarget);
       await tester.pump(const Duration(milliseconds: 200));
-      expect(tester.widget<Text>(panelLabel).data, '松手 编辑（不发送）');
-      final toTextColor = pillColor();
-      expect(toTextColor, isNot(idleColor));
-      expect(toTextColor, isNot(cancelColor), reason: '编辑和取消颜色区分开');
-      final toTextHsl = HSLColor.fromColor(toTextColor);
+      expect(tester.widget<Text>(panelLabel).data, '松手 编辑');
+      expect(find.textContaining('不发送'), findsNothing);
+      final editLabel = tester.widget<Text>(panelLabel);
+      final editHsl = HSLColor.fromColor(editLabel.style!.color!);
       expect(
-        toTextHsl.hue > 200 && toTextHsl.hue < 280,
+        editHsl.hue > 200 && editHsl.hue < 280,
         isTrue,
-        reason: '编辑：主色（靛蓝）高亮（hue=${toTextHsl.hue}）',
+        reason: '标签选中时带编辑强调色（靛蓝）',
       );
-      final editCap = HSLColor.fromColor(pillDeco(toTextTarget).color!);
-      expect(
-        editCap.hue > 200 && editCap.hue < 280,
-        isTrue,
-        reason: '选中时「编辑」胶囊变靛蓝（hue=${editCap.hue}）',
-      );
-      expect(editCap.saturation, greaterThan(0.5));
+      expect(targetState(toTextTarget).active, isTrue);
+      expect(targetState(cancelTarget).active, isFalse, reason: '滑走后「取消」恢复未选中');
+      expect(targetState(cancelTarget).dimmed, isTrue);
+      expect(targetState(toTextTarget).dimmed, isFalse);
 
       // 滑回取消再松手：碎裂动画后收掉，聆听指示、波形、声波圆都没了
-      peer.partial(0, '取消也要碎');
-      await settle(tester, 2);
       await moveToTarget(tester, finger, cancelTarget);
+      await tester.pump(const Duration(milliseconds: 200));
       await holdLongEnough(tester, finger);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 20));
@@ -2472,13 +2981,345 @@ void main() {
       await finishUp(tester);
     });
 
+    /// WCAG 对比度（1～21）。
+    double contrast(Color a, Color b) {
+      final la = a.computeLuminance();
+      final lb = b.computeLuminance();
+      final hi = la > lb ? la : lb;
+      final lo = la > lb ? lb : la;
+      return (hi + 0.05) / (lo + 0.05);
+    }
+
+    testWidgets('0.2.12 实时文字平滑出字（打字机式）：上游一次回来好几个字也逐字出，220ms 缓动追平、单帧最多 2 个字；松手后直接显示完整文字', (
+      tester,
+    ) async {
+      await open(tester);
+      final (finger, peer) = await holdInput(tester);
+      const first = '明天下午三点开会记得';
+      // 上游一次回来 10 个字（以前整段一下蹦出来）
+      peer.partial(0, first);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 20));
+      final early = panelText(tester);
+      expect(early.length, inInclusiveRange(1, first.length - 1), reason: '逐字出：不是一下子整段蹦出来');
+      expect(first.startsWith(early), isTrue, reason: '按顺序从第一个字开始出');
+      // 每 16ms 一帧：每次最多新增 2 个字，单调递增，不闪不回退；约 220ms 缓动追平
+      var prev = early;
+      var frames = 0;
+      for (var i = 0; i < 24 && prev != first; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        final now = panelText(tester);
+        expect(now.length - prev.length, inInclusiveRange(0, 2), reason: '单帧最多 2 个字（第 ${i + 1} 帧）');
+        expect(now.startsWith(prev), isTrue, reason: '已经出来的字不闪不回退');
+        prev = now;
+        frames++;
+      }
+      expect(prev, first, reason: '约 220ms（缓动尾巴收完）内追平');
+      expect(frames, lessThanOrEqualTo(16), reason: '不落后真实结果太多（20ms + 16 帧 ≈ 276ms 内出完）');
+      expect(frames, greaterThanOrEqualTo(5), reason: '10 个字至少 5 帧，是逐字追平不是瞬显');
+      // 接着又来一段（partial 越来越长）：前面的字不动，接着出新的
+      const second = '明天下午三点开会记得带上资料';
+      peer.partial(0, second);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 20));
+      final mid = panelText(tester);
+      expect(mid.length, greaterThanOrEqualTo(first.length));
+      expect(mid.length, lessThan(second.length), reason: '新字也是逐个出');
+      expect(second.startsWith(mid), isTrue);
+      await tester.pump(const Duration(milliseconds: 260));
+      expect(panelText(tester), second);
+      // 还在出字时松手：过渡到“正在发送…”立刻显示完整的目标文字，不等出字
+      peer.partial(0, '明天下午三点开会记得带上资料和笔记本');
+      await tester.pump();
+      await holdLongEnough(tester, finger);
+      await settle(tester, 4);
+      expect(panelStatus(tester), '正在发送…');
+      expect(panelText(tester), '明天下午三点开会记得带上资料和笔记本', reason: '松手过渡显示完整文字');
+      // 最终结果逐字准确：定稿后的整句（含标点）原样显示、原样发出
+      peer.finalText(0, '明天下午三点开会，记得带上资料和笔记本。');
+      peer.done('stop');
+      await settle(tester);
+      expect(panelStatus(tester), '已发送');
+      expect(panelText(tester), '明天下午三点开会，记得带上资料和笔记本。');
+      expect(sent.single.text, '明天下午三点开会，记得带上资料和笔记本。');
+      await finishUp(tester);
+    });
+
+    testWidgets('0.2.12 上游改写了前面的字（错词修正）：屏幕上相同的开头留着，改的地方重新逐个出；没出完就取消，碎裂的是完整的那句', (
+      tester,
+    ) async {
+      await open(tester);
+      final (finger, peer) = await holdInput(tester);
+      peer.partial(0, '你是谁么模型');
+      await settle(tester, 4);
+      expect(panelText(tester), '你是谁么模型');
+      // 上游修正成“你是什么模型”：共同前缀“你是”不动，后面重新出
+      peer.partial(0, '你是什么模型');
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 20));
+      final mid = panelText(tester);
+      expect(mid.startsWith('你是'), isTrue, reason: '相同的开头不闪');
+      expect(mid.length, inInclusiveRange(2, 5));
+      expect('你是什么模型'.startsWith(mid), isTrue);
+      await tester.pump(const Duration(milliseconds: 260));
+      expect(panelText(tester), '你是什么模型');
+      // 带标点的尾巴：同样 220ms 缓动追平，标点不额外停顿
+      peer.partial(0, '你是什么模型？');
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(panelText(tester), '你是什么模型', reason: '缓动尾巴还没收完，不提前出标点');
+      await tester.pump(const Duration(milliseconds: 160));
+      expect(panelText(tester), '你是什么模型？');
+      // 又回来一长段，还没出完就滑到取消松手：碎裂层用的是完整的那句（不是出到一半的前缀）
+      peer.partial(0, '你是什么模型？我想问一下今天的天气怎么样');
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 20));
+      expect(panelText(tester).length, lessThan('你是什么模型？我想问一下今天的天气怎么样'.length));
+      await moveToTarget(tester, finger, cancelTarget);
+      await holdLongEnough(tester, finger);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 16));
+      final shatter = tester.widget(find.byKey(const ValueKey('aip-hold-shatter')));
+      expect(
+        (shatter as dynamic).text,
+        '你是什么模型？我想问一下今天的天气怎么样',
+        reason: '碎裂的是完整的那句，不是出到一半的前缀',
+      );
+      await tester.pump(const Duration(milliseconds: 600));
+      await tester.pump();
+      await tester.runAsync(() async {});
+      await tester.pump();
+      expect(panel, findsNothing);
+      expect(sent, isEmpty);
+      await finishUp(tester);
+    });
+
+    testWidgets('0.2.12 识别气泡和发送消息气泡同色（深色主题）：主色 15% 淡底叠在页面底色上，文字用正文色，对比度足够', (
+      tester,
+    ) async {
+      final dark = ThemeData(
+        useMaterial3: true,
+        brightness: Brightness.dark,
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: const Color(0xFF4D5C92),
+          brightness: Brightness.dark,
+        ),
+      );
+      await open(tester, theme: dark);
+      await holdInput(tester);
+      final cs = dark.colorScheme;
+      final deco = bubbleSurface(tester);
+      final expected = Color.alphaBlend(
+        cs.primary.withValues(alpha: 0.15),
+        cs.surface,
+      );
+      expect(deco.color, expected, reason: '深色主题：和聊天里自己发的消息气泡同色');
+      expect(deco.color, isNot(cs.primary));
+      expect(deco.color!.a, 1.0, reason: '叠在页面底色上，浮层盖着暗色遮罩也不变透');
+      final style = tester
+          .widget<Text>(find.byKey(const ValueKey('aip-hold-text')))
+          .style!;
+      expect(style.color!.withValues(alpha: 1), cs.onSurface);
+      expect(contrast(style.color!, deco.color!), greaterThanOrEqualTo(4.5));
+      // 气泡上方的状态行（正在聆听 / 计时 / 小波形）在遮罩上，统一白色 66%
+      final duration = tester.widget<Text>(
+        find.byKey(const ValueKey('aip-hold-duration')),
+      );
+      expect(duration.style!.color, Colors.white.withValues(alpha: .66));
+      await finishUp(tester);
+    });
+
+    testWidgets('0.2.12 复评 P1-1：浅色主题识别气泡和聊天里用户气泡同色（都走 chatSentBubbleColors：主色 8% 叠页面底色）', (
+      tester,
+    ) async {
+      await open(tester);
+      final cs = Theme.of(
+        tester.element(find.byType(ChatInputBar)),
+      ).colorScheme;
+      final expected = Color.alphaBlend(
+        cs.primary.withValues(alpha: 0.08),
+        cs.surface,
+      );
+      final (finger, peer) = await holdInput(tester);
+      final deco = bubbleSurface(tester);
+      expect(deco.color, expected, reason: '浅色识别气泡 = 主色 8% 叠页面底色（chatSentBubbleColors）');
+      // 聊天里用户气泡（ChatMessageWidget）调的是同一个 chatSentBubbleColors，
+      // 见 test/features/chat/widgets/chat_bubble_style_overrides_test.dart 的 0.2.12 用例
+      expect(deco.color, isNot(cs.primary));
+      expect(deco.color!.a, 1.0, reason: '不透明，浮层盖着暗色遮罩也不变透');
+      await moveToTarget(tester, finger, cancelTarget);
+      await holdLongEnough(tester, finger);
+      await settle(tester, 12);
+      await finishUp(tester);
+    });
+
+    testWidgets('0.2.12 复评 P2-1：浮层显示期间输入栏隐掉（不透明度 0），遮罩下不再透出胶囊端头 / 发送圆钮；收起后恢复', (
+      tester,
+    ) async {
+      await open(tester);
+      final barVis = find.byKey(const ValueKey('aip-input-bar-visibility'));
+      expect(barVis, findsOneWidget);
+      expect(tester.widget<Opacity>(barVis).opacity, 1);
+      final (finger, peer) = await holdInput(tester);
+      expect(
+        tester.widget<Opacity>(barVis).opacity,
+        0,
+        reason: '按住说话浮层显示时输入栏不画',
+      );
+      await moveToTarget(tester, finger, cancelTarget);
+      await holdLongEnough(tester, finger);
+      await settle(tester, 12);
+      expect(panel, findsNothing);
+      expect(
+        tester.widget<Opacity>(barVis).opacity,
+        1,
+        reason: '浮层收起后输入栏恢复显示',
+      );
+      await finishUp(tester);
+    });
+
+    testWidgets('0.2.12 复评 P2-2：状态行小波形静止高度 6dp、间距 2dp（静音时不再像一排省略号）', (
+      tester,
+    ) async {
+      await open(tester);
+      final (finger, peer) = await holdInput(tester);
+      final wave = tester.widget<CustomPaint>(
+        find.descendant(
+          of: find.byKey(const ValueKey('aip-hold-wave')),
+          matching: find.byType(CustomPaint),
+        ),
+      );
+      expect(wave.size, const Size(20.5, 12), reason: '5 根 2.5dp 宽 + 4 个 2dp 间距');
+      await moveToTarget(tester, finger, cancelTarget);
+      await holdLongEnough(tester, finger);
+      await settle(tester, 12);
+      await finishUp(tester);
+    });
+
+    testWidgets('0.2.12 复评 P2-4：系统底部导航条占位时白色大圆 / 胶囊抬到导航条上沿（完整露出 118dp），气泡锚点按内容高度算，命中区同步', (
+      tester,
+    ) async {
+      await open(tester);
+      tester.view.viewPadding = const FakeViewPadding(bottom: 72); // 24dp @3x
+      await tester.pump();
+      final (finger, peer) = await holdInput(tester);
+      const screenH = 780.0;
+      const contentH = screenH - 24;
+      final domeRect = tester.getRect(dome);
+      expect(
+        domeRect.bottom,
+        closeTo(contentH, .01),
+        reason: '弧带底边落在导航条上沿（不再被黑色导航条裁掉）',
+      );
+      final cancelCenter = tester.getCenter(cancelTarget);
+      expect(cancelCenter.dy, closeTo(656.44 - 24, .05), reason: '胶囊随之上抬 24dp');
+      expect(tester.getCenter(toTextTarget).dy, closeTo(656.44 - 24, .05));
+      final labelRect = tester.getRect(panelLabel);
+      expect(
+        labelRect.bottom,
+        closeTo(contentH * .53, .6),
+        reason: '标签底边 = 内容高度（去掉导航条）的 53%',
+      );
+      final bubbleRect = tester.getRect(panel);
+      expect(
+        bubbleRect.center.dy / contentH,
+        inInclusiveRange(.40, .47),
+        reason: '空态气泡中心在内容高度 40–47%',
+      );
+      final pillOuterTop = contentH - 118 - 12 - 52;
+      expect(
+        pillOuterTop - labelRect.bottom,
+        inInclusiveRange(170, 200),
+        reason: '标签底边到胶囊外沿顶的留白 170–200dp',
+      );
+      // 命中区跟着抬：手指移到抬高后的取消胶囊正中（不是控件坐标），标签切到「松手 取消」
+      await finger.moveTo(const Offset(61.05, 656.44 - 24));
+      await tester.pump(const Duration(milliseconds: 120));
+      expect(tester.widget<Text>(panelLabel).data, '松手 取消');
+      // 键盘收起过程中（viewInsets 从大到 0）：弧带底边 = max(键盘高度, 导航条 24dp)，
+      // 键盘低于导航条高度后停在导航条上沿，不会掉到导航条下面（复评 P2-5 的“无跳动”）
+      for (final kb in [60.0, 24.0, 12.0, 0.0]) {
+        tester.view.viewInsets = FakeViewPadding(bottom: kb * 3);
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(
+          tester.getRect(dome).bottom,
+          closeTo(screenH - (kb < 24.0 ? 24.0 : kb), .01),
+          reason: '键盘 $kb dp 时弧带底边 = max(键盘, 导航条)',
+        );
+      }
+      await holdLongEnough(tester, finger);
+      await settle(tester, 12);
+      await finishUp(tester);
+    });
+
+    testWidgets('0.2.12 识别气泡跟用户的聊天气泡设置走：实心样式时和聊天里自己发的消息气泡一样', (
+      tester,
+    ) async {
+      await open(tester);
+      // 说明：实心 / 自定义样式要在按住之前设好。按住说话开始时会 unawaited 地写一次
+      // “按住提示已看过”（markAipHoldTalkHintSeen），这次写入在测试的假时钟里跑 drift
+      // 事务、不会完成，会堵住 BusinessPreferences 的串行写队列；之后再写设置就会一直等。
+      await tester.runAsync(
+        () => settings.setChatMessageBackgroundStyle(
+          ChatMessageBackgroundStyle.solid,
+        ),
+      );
+      await tester.pump();
+      final cs = Theme.of(
+        tester.element(find.byType(ChatInputBar)),
+      ).colorScheme;
+      final (finger, peer) = await holdInput(tester);
+      final deco = bubbleSurface(tester);
+      expect(
+        deco.color,
+        cs.surfaceContainerHigh,
+        reason: '实心样式：和聊天里自己发的消息气泡同色（resolveBubbleStyle 的默认背景）',
+      );
+      expect(contrast(cs.onSurface, deco.color!), greaterThanOrEqualTo(4.5));
+      await moveToTarget(tester, finger, cancelTarget);
+      await holdLongEnough(tester, finger);
+      await settle(tester, 12);
+      await finishUp(tester);
+    });
+
+    testWidgets('0.2.12 识别气泡跟用户的聊天气泡设置走：自定义背景 0xFF112233 / 文字 0xFFFFFFFF 时同步变化', (
+      tester,
+    ) async {
+      await open(tester);
+      await tester.runAsync(() async {
+        await settings.setChatMessageBackgroundStyle(
+          ChatMessageBackgroundStyle.solid,
+        );
+        await settings.setChatBubbleStyleOverridesFor(
+          ChatBubbleStyleTarget.user,
+          const ChatBubbleStyleOverrides(
+            backgroundArgbLight: 0xFF112233,
+            textArgbLight: 0xFFFFFFFF,
+          ),
+        );
+      });
+      await tester.pump();
+      final (finger, peer) = await holdInput(tester);
+      final deco = bubbleSurface(tester);
+      expect(deco.color, const Color(0xFF112233));
+      final style = tester
+          .widget<Text>(find.byKey(const ValueKey('aip-hold-text')))
+          .style!;
+      expect(style.color!.withValues(alpha: 1), const Color(0xFFFFFFFF));
+      expect(contrast(style.color!, deco.color!), greaterThanOrEqualTo(4.5));
+      await moveToTarget(tester, finger, cancelTarget);
+      await holdLongEnough(tester, finger);
+      await settle(tester, 12);
+      await finishUp(tester);
+    });
+
     testWidgets('0.2.11 取消碎裂：松手后文字碎成粒子飘散淡出（约 380ms），期间不跳字不重叠，结束后文字清掉、取消照常', (
       tester,
     ) async {
       await open(tester);
       final (finger, peer) = await holdInput(tester);
       peer.partial(0, '明天下午三点开会，麻烦大家提前准备好材料');
-      await settle(tester, 2);
+      await settle(tester, 4);
       expect(panelText(tester), '明天下午三点开会，麻烦大家提前准备好材料');
       await moveToTarget(tester, finger, cancelTarget);
       await holdLongEnough(tester, finger);
@@ -2589,12 +3430,12 @@ void main() {
       await finishUp(tester);
     });
 
-    // ---------------------------------------------------------------- 0.2.11 效果图（真实组件渲染）
+    // ---------------------------------------------------------------- 0.2.12 效果图（真实组件渲染）
 
     final shotDir = Platform.environment['AIP_SCREENSHOT_DIR'];
 
     testWidgets(
-      '0.2.11 效果图：用真实 Flutter 组件渲染各状态到 PNG（仅设置 AIP_SCREENSHOT_DIR 时运行）',
+      '0.2.12 效果图：用真实 Flutter 组件渲染各状态到 PNG（仅设置 AIP_SCREENSHOT_DIR 时运行）',
       skip: shotDir == null || shotDir.isEmpty,
       (tester) async {
         // 测试默认字体是全方块（Ahem）；加载系统里的等线字体给截图用。
@@ -2665,10 +3506,10 @@ void main() {
         // 02 边说边出字 + 波形
         capture.speak(5);
         peer.partial(0, '今天下午三点开会');
-        await settle(tester, 2);
+        await settle(tester, 4);
         capture.speak(3);
         peer.partial(0, '今天下午三点开会，记得带上资料');
-        await settle(tester, 2);
+        await settle(tester, 4);
         await tester.pump(const Duration(milliseconds: 420));
         await shot('real-02-listening-text');
 
@@ -2735,6 +3576,34 @@ void main() {
         expect(panelStatus(tester), '已发送');
         await tester.pump(const Duration(milliseconds: 80));
         await shot('real-07-sent');
+        await finishUp(tester);
+
+        // 09–11 暗色主题（验收 §7-12）：同样的气泡 / 位置 / 大圆 / 胶囊
+        await open(
+          tester,
+          theme: ThemeData(
+            useMaterial3: true,
+            brightness: Brightness.dark,
+            fontFamily: 'ShotFont',
+            colorScheme: ColorScheme.fromSeed(
+              seedColor: const Color(0xFF4D5C92),
+              brightness: Brightness.dark,
+            ),
+          ),
+        );
+        (finger, peer) = await holdInput(tester);
+        await tester.pump(const Duration(milliseconds: 400));
+        await shot('real-09-dark-listening-empty');
+        capture.speak(4);
+        peer.partial(0, '今天下午三点开会，记得带上资料');
+        await settle(tester, 4);
+        await tester.pump(const Duration(milliseconds: 420));
+        await shot('real-10-dark-listening-text');
+        await moveToTarget(tester, finger, cancelTarget);
+        await tester.pump(const Duration(milliseconds: 260));
+        await shot('real-11-dark-cancel-selected');
+        await holdLongEnough(tester, finger);
+        await settle(tester, 12);
         await finishUp(tester);
       },
     );

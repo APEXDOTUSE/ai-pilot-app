@@ -13,6 +13,7 @@ abstract final class AipPinnedModels {
     ['claude-opus-5-5'],
     ['claude-sonnet-5-5'],
     ['gpt-6.1-sol'],
+    ['grok-4.7'],
     ['claude-fable-5-1', 'claude-fable-5'],
   ];
 
@@ -27,6 +28,8 @@ abstract final class AipPinnedModels {
 
   static String providerOf(String modelId) => isClaudeModelId(modelId)
       ? AipConfig.claudeProviderKey
+      : isGrokModelId(modelId)
+      ? AipConfig.grokProviderKey
       : AipConfig.gptProviderKey;
 
   /// 平台下发的名单是否可用：最多 12 个、每个是合法的模型 ID。
@@ -115,8 +118,8 @@ abstract final class AipPinnedModels {
   }
 }
 
-/// 模型的友好名称：claude-opus-5-5 → Claude Opus 5.5，gpt-6.1-sol → GPT 6.1 sol。
-/// 认不出来的原样返回。
+/// 模型的友好名称：claude-opus-5-5 → Claude Opus 5.5，gpt-6.1-sol → GPT 6.1 sol，
+/// grok-4.7 → Grok 4.7，grok-build-0.1 → Grok Build 0.1。认不出来的原样返回。
 String aipModelDisplayName(String id) {
   final raw = id.trim();
   final lower = raw.toLowerCase();
@@ -144,6 +147,24 @@ String aipModelDisplayName(String id) {
         .map((s) => s == 'codex' ? 'Codex' : s)
         .join(' ');
     return 'GPT ${gpt.group(1)}${suffix.isEmpty ? '' : ' $suffix'}';
+  }
+
+  // grok-<版本或系列>[-<后缀>…]：grok-4.7 → Grok 4.7，grok-build-0.1 → Grok Build 0.1，
+  // grok-composer-2.5-fast → Grok Composer 2.5 fast
+  final grok = RegExp(
+    r'^grok-([a-z0-9.]+)((?:-[a-z0-9.]+)*)$',
+  ).firstMatch(lower);
+  if (grok != null) {
+    final head = grok.group(1)!;
+    final headText = RegExp(r'^\d').hasMatch(head)
+        ? head
+        : head[0].toUpperCase() + head.substring(1);
+    final suffix = grok
+        .group(2)!
+        .split('-')
+        .where((s) => s.isNotEmpty)
+        .join(' ');
+    return 'Grok $headText${suffix.isEmpty ? '' : ' $suffix'}';
   }
   return raw;
 }

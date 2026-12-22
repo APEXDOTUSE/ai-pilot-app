@@ -1,8 +1,10 @@
-// 模型选择面板里的“分类”：先选 Claude 还是 GPT，再选具体型号。
+// 模型选择面板里的“分类”：先选 Claude / GPT / Grok，再选具体型号。
 //
 // **分类规则只在这里改**。判断顺序：
-//   1. 模型名的前缀（claude-… 归 Claude；gpt-… / chatgpt-… / o1、o3、o4… / codex… 归 GPT）；
-//   2. 前缀认不出来时看它挂在哪个服务商下面（Claude 服务商 → Claude，GPT 服务商 → GPT）；
+//   1. 模型名的前缀（claude-… 归 Claude；gpt-… / chatgpt-… / o1、o3、o4… / codex… 归 GPT；
+//      grok-… 归 Grok）；
+//   2. 前缀认不出来时看它挂在哪个服务商下面（Claude 服务商 → Claude，GPT 服务商 → GPT，
+//      Grok 服务商 → Grok）；
 //   3. 还认不出来的归“其他”。
 // 以后网关多了别的家（比如 Gemini），在 [all] 里加一项即可，面板会自动多出一个分类；
 // 一个模型都没有的分类不显示。
@@ -63,6 +65,15 @@ abstract final class AipModelCategories {
     providerKey: AipConfig.gptProviderKey,
   );
 
+  /// 0.2.12 起第三个：Grok（grok-4.7、grok-build-0.1、grok-composer-2.5-fast …）。
+  static const AipModelCategory grok = AipModelCategory(
+    id: 'grok',
+    label: 'Grok',
+    prefixes: ['grok'],
+    providerKey: AipConfig.grokProviderKey,
+    dropNamePrefix: 'Grok ',
+  );
+
   /// 认不出来的都放这里；只有真的出现了这样的模型才显示。
   static const AipModelCategory other = AipModelCategory(
     id: 'other',
@@ -70,12 +81,15 @@ abstract final class AipModelCategories {
   );
 
   /// 面板上的分类，按显示顺序。
-  static const List<AipModelCategory> all = [claude, gpt];
+  static const List<AipModelCategory> all = [claude, gpt, grok];
 
   static final _gptVersion = RegExp(
     r'^(?:chat)?gpt[-_ ]?(\d+(?:\.\d+)?[a-z]?)(?:[-_: ]|$)',
   );
   static final _oSeries = RegExp(r'^(o\d+)(?:[-_: ]|$)');
+  static final _grokVersion = RegExp(
+    r'^grok[-_ ]?(\d+(?:\.\d+)?[a-z]?)(?:[-_: ]|$)',
+  );
 
   /// 只影响列表分组，不改变模型 ID、服务商或可用范围。
   static String family(AipModelCategory category, String modelId) {
@@ -91,6 +105,14 @@ abstract final class AipModelCategories {
       if (version != null) return 'GPT ${version[1]}';
       final reasoning = _oSeries.firstMatch(id);
       if (reasoning != null) return reasoning[1]!;
+    } else if (category == grok) {
+      if (parts.contains('composer')) return 'Grok Composer';
+      if (parts.contains('build')) return 'Grok Build';
+      final version = _grokVersion.firstMatch(id);
+      // grok-4.7 / grok-4.6 … 归在“Grok 4”一组
+      if (version != null) {
+        return 'Grok ${version[1]!.split('.').first}';
+      }
     }
     return other.label;
   }

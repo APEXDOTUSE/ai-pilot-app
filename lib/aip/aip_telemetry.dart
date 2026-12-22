@@ -421,7 +421,7 @@ class AipTelemetry extends ChangeNotifier {
   /// [withKey]：只有用 API 密钥登录、且是启动或心跳上报时才带完整密钥。
   Map<String, dynamic> _keys({required bool withKey}) {
     final s = _env.session;
-    final out = <String, dynamic>{'claude': null, 'gpt': null};
+    final out = <String, dynamic>{'claude': null, 'gpt': null, 'grok': null};
     if (s == null || !s.isLoggedIn || _env.reportAsLoggedOut) return out;
     for (final app in AipApp.values) {
       final key = s.keyFor(app);

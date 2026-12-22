@@ -1,4 +1,4 @@
-// AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-21. See MODIFICATIONS.md.
+// AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-22. See MODIFICATIONS.md.
 import '../../../aip/aip_compare.dart';
 import '../../../aip/aip_thinking.dart';
 import '../../../aip/pages/aip_compare_ui.dart';
@@ -1183,8 +1183,16 @@ class _HomePageState extends State<HomePage>
   }
 
   Widget _buildMobileBody(BuildContext context, ColorScheme cs) {
-    final bottomContentPadding = _controller.inputBarHeight + 16;
-    final topContentPadding = _chatTopOverlayInset(context) + 8;
+    // AI Pilot（0.2.12）：手机横屏时标题栏 / 输入栏都收矮了，消息区上下留白也跟着收一点，
+    // 多让出几 dp 给消息；竖屏不变。
+    final compactLandscape =
+        HomeMobileScaffold.isCompactLandscape(context) &&
+        !_find.opened &&
+        !_controller.selecting;
+    final bottomContentPadding =
+        _controller.inputBarHeight + (compactLandscape ? 8 : 16);
+    final topContentPadding =
+        _chatTopOverlayInset(context) + (compactLandscape ? 4 : 8);
     final backgroundImageActive = _assistantBackgroundActive(context);
 
     return ChatInputOverlayLayout(
@@ -1470,7 +1478,20 @@ class _HomePageState extends State<HomePage>
   }
 
   double _chatTopOverlayInset(BuildContext context) {
-    return kToolbarHeight + MediaQuery.paddingOf(context).top;
+    final width = MediaQuery.sizeOf(context).width;
+    final desktop = !kIsWeb && _controller.isDesktopPlatform;
+    // AI Pilot（0.2.12）：手机横屏时移动布局的标题栏收矮（44），消息区顶部留白跟着收；
+    // 平板 / 桌面（宽 ≥ 900 或桌面平台）仍按原来的 kToolbarHeight。
+    // 查找栏 / 多选栏是自己的 56 高标题栏（appBarOverride），这时不按紧凑算。
+    final mobile = !desktop && width < AppBreakpoints.tablet;
+    final toolbar =
+        mobile &&
+            !_find.opened &&
+            !_controller.selecting &&
+            HomeMobileScaffold.isCompactLandscape(context)
+        ? HomeMobileScaffold.landscapeAppBarHeight
+        : kToolbarHeight;
+    return toolbar + MediaQuery.paddingOf(context).top;
   }
 
   Widget _buildMessageListView(

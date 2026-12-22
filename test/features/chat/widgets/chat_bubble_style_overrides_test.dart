@@ -1,3 +1,4 @@
+// AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-22. See MODIFICATIONS.md.
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -8,6 +9,7 @@ import 'package:Kelivo/core/providers/settings_provider.dart';
 import 'package:Kelivo/core/providers/tts_provider.dart';
 import 'package:Kelivo/core/providers/user_provider.dart';
 import 'package:Kelivo/features/chat/widgets/chat_message_widget.dart';
+import 'package:Kelivo/features/chat/widgets/chat_surface.dart';
 import 'package:Kelivo/features/home/services/ask_user_interaction_service.dart';
 import 'package:Kelivo/features/home/services/tool_approval_service.dart';
 import 'package:Kelivo/l10n/app_localizations.dart';
@@ -290,6 +292,80 @@ void main() {
         tester.widget<Text>(assistantText).style?.color,
         const Color(0xFF224466),
       );
+    },
+  );
+
+  testWidgets(
+    '0.2.12 用户气泡默认底色和按住说话识别气泡同源（chatSentBubbleColors：浅色主色 8% 叠页面底色）',
+    (tester) async {
+      final harness = await createBusinessTestHarness();
+      final settings = SettingsProvider(harness.preferences);
+      await settings.loaded;
+      await settings.setEnableAssistantMarkdown(false);
+      await settings.setEnableUserMarkdown(false);
+      const userId = 'user-default-sent-color';
+      Color? expected;
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider<SettingsProvider>.value(value: settings),
+            ChangeNotifierProvider(
+              create: (_) =>
+                  TtsProvider(preferences: createBusinessTestPreferences()),
+            ),
+            ChangeNotifierProvider(
+              create: (_) =>
+                  UserProvider(preferences: createBusinessTestPreferences()),
+            ),
+            ChangeNotifierProvider(create: (_) => ToolApprovalService()),
+            ChangeNotifierProvider(create: (_) => AskUserInteractionService()),
+          ],
+          child: MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: Builder(
+                builder: (context) {
+                  expected = chatSentBubbleColors(context).background;
+                  return ChatMessageWidget(
+                    message: ChatMessage(
+                      id: userId,
+                      role: 'user',
+                      content: 'User default bubble',
+                      conversationId: 'conversation-default-sent-color',
+                    ),
+                    showUserAvatar: false,
+                    showModelIcon: false,
+                  );
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final boxes = find.descendant(
+        of: find.byKey(const ValueKey('user-message-text-bubble:$userId')),
+        matching: find.byType(DecoratedBox),
+      );
+      BoxDecoration? deco;
+      for (final b in tester.widgetList<DecoratedBox>(boxes)) {
+        final d = b.decoration;
+        if (d is BoxDecoration && d.color != null) deco = d;
+      }
+      final ctx = tester.element(find.byType(ChatMessageWidget));
+      final cs = Theme.of(ctx).colorScheme;
+      expect(
+        expected,
+        Color.alphaBlend(cs.primary.withValues(alpha: .08), cs.surface),
+      );
+      expect(
+        deco?.color,
+        expected,
+        reason: '聊天里的用户气泡底色 = chatSentBubbleColors（识别气泡也调它，两边不会再有 12/255 的色差）',
+      );
+      expect(deco?.color?.a, 1.0, reason: '叠在页面底色上，不透明');
     },
   );
 }
