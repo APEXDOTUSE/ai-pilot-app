@@ -554,6 +554,15 @@ class AsrProvider extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// AI Pilot（0.2.13）：清掉上一次会话留下的识别文字（新一次按住说话开始时调用）。
+  /// 定稿（[finish]）后文字会留着给调用方读；下一次会话开始前如果不先清掉，
+  /// 浮层刚出现时就会先显示上一次的结果。会话进行中（或正在收尾）不动它。
+  void clearTranscript() {
+    if (isActive || _transcript.isEmpty) return;
+    _transcript = '';
+    notifyListeners();
+  }
+
   Future<void> _finishSystemSession(_AsrSession session) async {
     final deadline = DateTime.now().add(const Duration(seconds: 2));
     while (_isCurrent(session) &&

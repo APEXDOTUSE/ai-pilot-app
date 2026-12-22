@@ -1025,6 +1025,9 @@ class _ChatInputBarState extends State<ChatInputBar>
   String _holdShatterText = '';
   String? _holdFrozenText;
   _HoldZone? _holdFrozenZone;
+  // AI Pilot（0.2.13）：这次按住的新识别会话已经开始（asr.start 已经调用、旧文字已清掉），
+  // 浮层才可以显示 asr.transcript。按住刚开始、会话还没起来的那一下不能显示上一次的识别结果。
+  bool _holdTranscriptLive = false;
   // 录音中显示已说时长（秒）；快到上限时显示倒计时，到上限自动按“松手发送”处理
   final ValueNotifier<int> _holdSeconds = ValueNotifier<int>(0);
   Timer? _holdSecondsTimer;
@@ -2668,6 +2671,9 @@ class _ChatInputBarState extends State<ChatInputBar>
     final pointer = _voicePress;
     if (pointer == null || _ownsVoiceSession || _voiceHoldY != null) return;
     _dismissKeyboardForHold();
+    // 0.2.13：上一次的收尾（“已发送 / 已转成文字”停留、取消碎裂 / 淡出）还没走完就又按住：
+    // 先把旧面板和它的定时器收掉，免得旧状态留在新浮层上、或者旧定时器把新浮层收掉。
+    _endHoldTransition();
     _voiceHoldY = global.dy;
     _voiceHoldX = global.dx;
     _holdZone = _HoldZone.none;
@@ -2675,6 +2681,10 @@ class _ChatInputBarState extends State<ChatInputBar>
     _holdShatterText = '';
     _holdFrozenText = null;
     _holdFrozenZone = null;
+    // 0.2.13：新一次按住：识别服务里上一次定稿的文字先清掉，浮层刚出现时显示空态“说话中…”，
+    // 不能先闪一下上一次的识别结果（新会话真正开始后 [_holdTranscriptLive] 才放行实时文字）。
+    _holdTranscriptLive = false;
+    widget.asrProvider?.clearTranscript();
     // 计时从手指按下就开始了（[_notePress]）；没经过按下的入口时从这里补算
     if (_holdTimer == null && !_holdLongEnough) {
       _holdTimer = Timer(holdMinDuration, () => _holdLongEnough = true);
@@ -2865,6 +2875,7 @@ class _ChatInputBarState extends State<ChatInputBar>
     _holdShatterText = '';
     _holdFrozenText = null;
     _holdFrozenZone = null;
+    _holdTranscriptLive = false;
     _hideHoldPanel();
     if (had && mounted) setState(() {});
   }
@@ -3078,7 +3089,7 @@ class _ChatInputBarState extends State<ChatInputBar>
                 ? _holdShatterText
                 : _holdFrozenText ??
                       (_holdDone == _HoldDone.none
-                          ? asr?.transcript ?? ''
+                          ? (_holdTranscriptLive ? asr?.transcript ?? '' : '')
                           : _holdDoneText),
             shatter: _holdShatter,
             levels: _voiceLevels,
@@ -3418,6 +3429,8 @@ class _ChatInputBarState extends State<ChatInputBar>
         _startVoiceLevelSampling();
         onHandOff();
       }
+      // 0.2.13：asr.start 会先把上一次的文字清掉；从这一刻起浮层才显示这次会话的实时文字
+      _holdTranscriptLive = true;
       final starting = asr.start(recognizer, capture: holdCapture);
       _voiceStarting = starting;
       await starting;

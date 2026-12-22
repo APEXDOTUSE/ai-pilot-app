@@ -342,6 +342,32 @@ void main() {
       expect(capture.cancelled, isTrue);
     });
 
+    test('0.2.13 clearTranscript：定稿后清掉上一次的文字；会话进行中不清', () async {
+      final asr = provider();
+      addTearDown(asr.dispose);
+      await asr.start(AipAsrOptions.instance);
+      final c = await server.connection(0);
+      c.finalText(0, '上一次。');
+      await settle();
+      expect(asr.transcript, '上一次。');
+      // 会话进行中：clearTranscript 不动它
+      asr.clearTranscript();
+      expect(asr.transcript, '上一次。');
+      final finishing = asr.finish();
+      await c.text('stop');
+      await c.done('stop');
+      expect(await finishing, '上一次。');
+      expect(asr.state, AsrSessionState.idle);
+      expect(asr.transcript, '上一次。', reason: '定稿后文字留给调用方读');
+      var notified = 0;
+      asr.addListener(() => notified++);
+      asr.clearTranscript();
+      expect(asr.transcript, '');
+      expect(notified, 1, reason: '清掉后通知一次，浮层跟着变回空态');
+      asr.clearTranscript();
+      expect(notified, 1, reason: '已经是空的就不再通知');
+    });
+
     test('没有麦克风权限：不连服务器', () async {
       capture.permission = false;
       final asr = provider();
@@ -3249,6 +3275,122 @@ void main() {
       }
       await holdLongEnough(tester, finger);
       await settle(tester, 12);
+      await finishUp(tester);
+    });
+
+    testWidgets('0.2.13 第二次按住说话：浮层刚出现时不能闪出上一次的识别结果（第一次“甲”，第二次开始显示“说话中…”）', (
+      tester,
+    ) async {
+      await open(tester);
+      // 第一次：识别出“甲”，松手发送，“已发送”后浮层淡出
+      final (finger, peer) = await holdInput(tester);
+      capture.speak(5);
+      peer.partial(0, '甲');
+      await settle(tester, 4);
+      expect(panelText(tester), '甲');
+      await holdLongEnough(tester, finger);
+      await settle(tester, 4);
+      peer.finalText(0, '甲。');
+      peer.done('stop');
+      await settle(tester);
+      expect(sent, hasLength(1));
+      expect(sent.single.text, '甲。');
+      expect(panelStatus(tester), '已发送');
+      await tester.pump(const Duration(milliseconds: 700));
+      await tester.pump(const Duration(milliseconds: 250));
+      await tester.pump();
+      expect(panel, findsNothing);
+      expect(text.text, '');
+      expect(asr.isActive, isFalse);
+      expect(asr.transcript, '甲。', reason: '识别服务里还留着上一次的定稿文字');
+
+      // 第二次按住：让这次的麦克风权限检查慢一点——模拟真机上浮层出现后、
+      // 新一次识别会话真正开始前的那几十到几百毫秒
+      final gate = Completer<PermissionStatus>();
+      debugAipMicrophonePermission = () async => gate.future;
+      expect(holdLayer, findsOneWidget);
+      final finger2 = await tester.startGesture(tester.getCenter(holdLayer));
+      await tester.pump(const Duration(milliseconds: 320)); // 长按 300ms：浮层出现
+      await tester.pump();
+      expect(panel, findsOneWidget);
+      expect(find.text('甲。'), findsNothing, reason: '不能闪出上一次的识别结果');
+      expect(find.text('甲'), findsNothing, reason: '不能闪出上一次的半句');
+      expect(panelText(tester), '说话中…', reason: '新一次还没出字：空态小气泡');
+      expect(find.byKey(const ValueKey('aip-hold-shatter')), findsNothing);
+
+      // 新一次会话正常开始：显示这一次的内容“乙”，松手发送的是“乙。”
+      gate.complete(PermissionStatus.granted);
+      await settle(tester);
+      expect(asr.isListening, isTrue);
+      final peer2 = peers.last;
+      capture.speak(3);
+      peer2.partial(0, '乙');
+      await settle(tester, 4);
+      expect(panelText(tester), '乙');
+      await tester.pump(const Duration(milliseconds: 720));
+      await holdLongEnough(tester, finger2);
+      await settle(tester, 4);
+      expect(panelStatus(tester), '正在发送…');
+      peer2.finalText(0, '乙。');
+      peer2.done('stop');
+      await settle(tester);
+      expect(sent, hasLength(2));
+      expect(sent.last.text, '乙。');
+      expect(panelText(tester), '乙。');
+      await tester.pump(const Duration(milliseconds: 700));
+      await tester.pump(const Duration(milliseconds: 250));
+      await tester.pump();
+      expect(panel, findsNothing);
+      await finishUp(tester);
+    });
+
+    testWidgets('0.2.13 上一次“已发送”还没淡完就又按住：旧面板先收掉，新浮层重新出现、显示新一次的内容', (
+      tester,
+    ) async {
+      await open(tester);
+      final (finger, peer) = await holdInput(tester);
+      capture.speak(5);
+      peer.partial(0, '甲');
+      await settle(tester, 4);
+      await holdLongEnough(tester, finger);
+      await settle(tester, 4);
+      peer.finalText(0, '甲。');
+      peer.done('stop');
+      await settle(tester);
+      expect(sent, hasLength(1));
+      expect(panelStatus(tester), '已发送');
+      expect(panelText(tester), '甲。');
+
+      // 还没等“已发送”停完 / 淡出（650ms + 180ms），马上再按住
+      expect(holdLayer, findsOneWidget);
+      final finger2 = await tester.startGesture(tester.getCenter(holdLayer));
+      await tester.pump(const Duration(milliseconds: 320));
+      await settle(tester);
+      expect(panel, findsOneWidget, reason: '新一次按住要有自己的浮层');
+      expect(find.text('已发送'), findsNothing, reason: '旧的“已发送”状态不能留着');
+      expect(find.text('甲。'), findsNothing, reason: '不能显示上一次的文字');
+      expect(panelText(tester), '说话中…');
+      expect(asr.isListening, isTrue);
+      final peer2 = peers.last;
+      peer2.partial(0, '乙');
+      await settle(tester, 4);
+      expect(panelText(tester), '乙');
+      // 旧“已发送”的定时器原本会在这段时间里把面板收掉——新浮层必须还在
+      await tester.pump(const Duration(milliseconds: 900));
+      await tester.pump();
+      expect(panel, findsOneWidget, reason: '旧定时器不能把新浮层收掉');
+      expect(panelText(tester), '乙');
+      await holdLongEnough(tester, finger2);
+      await settle(tester, 4);
+      peer2.finalText(0, '乙。');
+      peer2.done('stop');
+      await settle(tester);
+      expect(sent, hasLength(2));
+      expect(sent.last.text, '乙。');
+      await tester.pump(const Duration(milliseconds: 700));
+      await tester.pump(const Duration(milliseconds: 250));
+      await tester.pump();
+      expect(panel, findsNothing);
       await finishUp(tester);
     });
 
