@@ -119,35 +119,108 @@ abstract final class AipPinnedModels {
 }
 
 /// 模型的友好名称：claude-opus-5-5 → Claude Opus 5.5，gpt-6.1-sol → GPT 6.1 sol，
-/// grok-4.7 → Grok 4.7，grok-build-0.1 → Grok Build 0.1。认不出来的原样返回。
+/// gpt-image-2 → GPT Image 2，dall-e-3 → DALL-E 3，grok-4.7 → Grok 4.7，
+/// grok-build-0.1 → Grok Build 0.1。认不出来的原样返回。
 String aipModelDisplayName(String id) {
-  final raw = id.trim();
+  // 0.2.14：平台偶尔会带服务商前缀（anthropic/claude-opus-5-6、openai/gpt-image-2）：按最后一段认。
+  final raw = id.trim().split('/').last;
   final lower = raw.toLowerCase();
+  String suffixOf(String s) => s
+      .split('-')
+      .where((p) => p.isNotEmpty)
+      .map((p) => p == 'codex' ? 'Codex' : p)
+      .join(' ');
 
-  // claude-<系列>-<主版本>[-<次版本>][-<8 位日期>]
+  // 0.2.14：GPT 生图模型。
+  //   gpt-image-2 → GPT Image 2，gpt-image-1-mini → GPT Image 1 mini
+  final gptImage = RegExp(
+    r'^gpt-image-(\d+(?:\.\d+)?[a-z]?)((?:-[a-z0-9.]+)*)$',
+  ).firstMatch(lower);
+  if (gptImage != null) {
+    final suffix = suffixOf(gptImage.group(2)!);
+    return 'GPT Image ${gptImage.group(1)}${suffix.isEmpty ? '' : ' $suffix'}';
+  }
+  //   chatgpt-image-latest → ChatGPT Image latest
+  final chatgptImage = RegExp(
+    r'^chatgpt-image-([a-z0-9.]+)((?:-[a-z0-9.]+)*)$',
+  ).firstMatch(lower);
+  if (chatgptImage != null) {
+    final suffix = suffixOf(chatgptImage.group(2)!);
+    return 'ChatGPT Image ${chatgptImage.group(1)}'
+        '${suffix.isEmpty ? '' : ' $suffix'}';
+  }
+  //   dall-e-3 → DALL-E 3
+  final dallE = RegExp(
+    r'^dall-e-(\d+(?:\.\d+)?)((?:-[a-z0-9.]+)*)$',
+  ).firstMatch(lower);
+  if (dallE != null) {
+    final suffix = suffixOf(dallE.group(2)!);
+    return 'DALL-E ${dallE.group(1)}${suffix.isEmpty ? '' : ' $suffix'}';
+  }
+
+  // claude-<系列>[-<主版本>[-<次版本>][-<8 位日期>][-<后缀>]]
+  // 次版本可以用 - 或 . 分隔（claude-opus-5-6 / claude-opus-5.6）。
   final claude = RegExp(
-    r'^claude-([a-z]+)-(\d{1,2})(?:-(\d{1,2}))?(?:-(\d{8}))?$',
+    r'^claude-([a-z]+)(?:-(\d{1,2})(?:[-.](\d{1,2}))?)?(?:-(\d{8}))?(?:-([a-z][a-z0-9]*))?$',
   ).firstMatch(lower);
   if (claude != null) {
     final family = claude.group(1)!;
     final name = family[0].toUpperCase() + family.substring(1);
+    final major = claude.group(2);
     final minor = claude.group(3);
-    return 'Claude $name ${claude.group(2)}${minor == null ? '' : '.$minor'}';
+    final suffix = claude.group(5);
+    final version = major == null
+        ? ''
+        : ' $major${minor == null ? '' : '.$minor'}';
+    return 'Claude $name$version${suffix == null ? '' : ' $suffix'}';
   }
 
-  // gpt-<版本>[-<后缀>…]
+  // 旧写法：claude-3-5-sonnet-20241022 → Claude Sonnet 3.5
+  final claudeOld = RegExp(
+    r'^claude-(\d)(?:[-.](\d))?-([a-z]+)(?:-(\d{8}))?$',
+  ).firstMatch(lower);
+  if (claudeOld != null) {
+    final family = claudeOld.group(3)!;
+    final name = family[0].toUpperCase() + family.substring(1);
+    final minor = claudeOld.group(2);
+    return 'Claude $name ${claudeOld.group(1)}${minor == null ? '' : '.$minor'}';
+  }
+
+  // claude-2.1 → Claude 2.1
+  final claudeBare = RegExp(r'^claude-(\d+(?:\.\d+)?)$').firstMatch(lower);
+  if (claudeBare != null) return 'Claude ${claudeBare.group(1)}';
+
+  // gpt-<版本>[-<后缀>…] / chatgpt-<版本>[-<后缀>…]
   final gpt = RegExp(
-    r'^gpt-(\d+(?:\.\d+)?[a-z]?)((?:-[a-z0-9.]+)*)$',
+    r'^(chat)?gpt-(\d+(?:\.\d+)?[a-z]?)((?:-[a-z0-9.]+)*)$',
   ).firstMatch(lower);
   if (gpt != null) {
-    final suffix = gpt
+    final suffix = suffixOf(gpt.group(3)!);
+    final brand = gpt.group(1) != null ? 'ChatGPT' : 'GPT';
+    return '$brand ${gpt.group(2)}${suffix.isEmpty ? '' : ' $suffix'}';
+  }
+
+  // 0.2.14：Grok 的生图 / 生视频模型。
+  //   grok-imagine-image → Grok Imagine Image
+  //   grok-imagine-image-2.0 → Grok Imagine Image 2.0
+  //   grok-imagine-image-quality → Grok Imagine Image quality
+  //   grok-imagine-video → Grok Imagine Video
+  //   grok-imagine-video-1.5 → Grok Imagine Video 1.5
+  final grokImagine = RegExp(
+    r'^grok-imagine-(image|video)((?:-[a-z0-9.]+)*)$',
+  ).firstMatch(lower);
+  if (grokImagine != null) {
+    final kind = grokImagine.group(1)!;
+    final kindName = kind[0].toUpperCase() + kind.substring(1);
+    final suffix = grokImagine
         .group(2)!
         .split('-')
         .where((s) => s.isNotEmpty)
-        .map((s) => s == 'codex' ? 'Codex' : s)
         .join(' ');
-    return 'GPT ${gpt.group(1)}${suffix.isEmpty ? '' : ' $suffix'}';
+    return 'Grok Imagine $kindName${suffix.isEmpty ? '' : ' $suffix'}';
   }
+  final grokImagineBare = RegExp(r'^grok-imagine$').firstMatch(lower);
+  if (grokImagineBare != null) return 'Grok Imagine';
 
   // grok-<版本或系列>[-<后缀>…]：grok-4.7 → Grok 4.7，grok-build-0.1 → Grok Build 0.1，
   // grok-composer-2.5-fast → Grok Composer 2.5 fast

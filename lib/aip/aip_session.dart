@@ -44,12 +44,19 @@ AipApp? aipAppForProviderKey(String providerKey) {
   return null;
 }
 
+/// 模型 ID 去掉可能带的服务商前缀（anthropic/claude-… → claude-…）。
+String _modelIdTail(String id) {
+  final t = id.trim().toLowerCase();
+  final slash = t.lastIndexOf('/');
+  return slash >= 0 ? t.substring(slash + 1) : t;
+}
+
 /// 模型 ID 属于哪个服务商。Claude 走 Anthropic 原生格式，GPT 和 Grok 都走 OpenAI 兼容格式。
-bool isClaudeModelId(String id) => id.toLowerCase().startsWith('claude-');
+bool isClaudeModelId(String id) => _modelIdTail(id).startsWith('claude-');
 bool isGptModelId(String id) =>
-    RegExp(r'^(gpt-|o\d|codex|chatgpt)', caseSensitive: false).hasMatch(id);
+    RegExp(r'^(gpt-|o\d|codex|chatgpt)', caseSensitive: false).hasMatch(_modelIdTail(id));
 bool isGrokModelId(String id) =>
-    RegExp(r'^grok(?:$|[-_.])', caseSensitive: false).hasMatch(id.trim());
+    RegExp(r'^grok(?:$|[-_.])').hasMatch(_modelIdTail(id));
 
 /// 不是聊天用的模型（向量、语音、审核），不放进模型清单。
 bool isNonChatModelId(String id) => RegExp(

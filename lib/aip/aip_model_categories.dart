@@ -37,7 +37,8 @@ class AipModelCategory {
   final String? dropNamePrefix;
 
   bool matchesId(String modelId) {
-    final id = modelId.trim().toLowerCase();
+    // 平台偶尔会带服务商前缀（如 anthropic/claude-opus-5-6）：按最后一段认。
+    final id = modelId.trim().toLowerCase().split('/').last;
     for (final p in prefixes) {
       if (!id.startsWith(p)) continue;
       if (id.length == p.length) return true;
@@ -83,12 +84,33 @@ abstract final class AipModelCategories {
   /// 面板上的分类，按显示顺序。
   static const List<AipModelCategory> all = [claude, gpt, grok];
 
+  /// 0.2.14：每个分类里“系列”分组的显示顺序（面板里的折叠组按这个排）。
+  /// GPT 的版本组（GPT 6.1 …）、o 系列和生图组由 [familyRank] 单独排：
+  /// GPT x → Codex → o 系列 → Image → 其他。
+  static const Map<String, List<String>> _familyOrder = {
+    'claude': ['Opus', 'Sonnet', 'Haiku', 'Fable', 'Mythos'],
+    'grok': ['Grok 4', 'Grok Build', 'Grok Composer', 'Image', 'Video'],
+  };
+
   static final _gptVersion = RegExp(
     r'^(?:chat)?gpt[-_ ]?(\d+(?:\.\d+)?[a-z]?)(?:[-_: ]|$)',
   );
   static final _oSeries = RegExp(r'^(o\d+)(?:[-_: ]|$)');
+  static final _oFamily = RegExp(r'^o(\d+)$');
   static final _grokVersion = RegExp(
     r'^grok[-_ ]?(\d+(?:\.\d+)?[a-z]?)(?:[-_: ]|$)',
+  );
+  /// 0.2.14：Grok 的生图 / 生视频模型（grok-imagine-image* / grok-imagine-video*）。
+  /// 不算聊天模型，但在面板里各自单独成组，不再落到“其他”。
+  static final _grokImageModel = RegExp(
+    r'^grok-imagine-image(?:[-_.]|$)',
+  );
+  static final _grokVideoModel = RegExp(
+    r'^grok-imagine-video(?:[-_.]|$)',
+  );
+  /// 生图模型：gpt-image-*、chatgpt-image-*、dall-e-*（以及名字里带 image 的 GPT 模型）。
+  static final _imageModel = RegExp(
+    r'^(?:gpt-image|chatgpt-image|dall-e)(?:[-_.]|$)',
   );
 
   /// 只影响列表分组，不改变模型 ID、服务商或可用范围。
@@ -96,16 +118,23 @@ abstract final class AipModelCategories {
     final id = modelId.trim().toLowerCase().split('/').last;
     final parts = id.split(RegExp(r'[-_: ]+'));
     if (category == claude) {
-      for (final name in const ['Opus', 'Sonnet', 'Haiku', 'Fable']) {
+      // 0.2.14：Mythos（claude-mythos-*）像 Opus / Sonnet / Haiku / Fable 一样单独成组。
+      for (final name in const ['Opus', 'Sonnet', 'Haiku', 'Fable', 'Mythos']) {
         if (parts.contains(name.toLowerCase())) return name;
       }
     } else if (category == gpt) {
+      // 0.2.14：生图模型单独一组“Image”，不再落到“其他”。
+      if (_imageModel.hasMatch(id) || parts.contains('image')) return 'Image';
       if (parts.contains('codex')) return 'Codex';
       final version = _gptVersion.firstMatch(id);
       if (version != null) return 'GPT ${version[1]}';
       final reasoning = _oSeries.firstMatch(id);
       if (reasoning != null) return reasoning[1]!;
     } else if (category == grok) {
+      // 0.2.14：Grok 的生图 / 生视频模型（grok-imagine-image* / grok-imagine-video*）
+      // 各自单独成组，不再落到“其他”。
+      if (_grokImageModel.hasMatch(id)) return 'Image';
+      if (_grokVideoModel.hasMatch(id)) return 'Video';
       if (parts.contains('composer')) return 'Grok Composer';
       if (parts.contains('build')) return 'Grok Build';
       final version = _grokVersion.firstMatch(id);
@@ -115,6 +144,29 @@ abstract final class AipModelCategories {
       }
     }
     return other.label;
+  }
+
+  /// 0.2.14：分组在面板里的显示顺序（越小越靠前；同名分组再按出现顺序）。
+  ///   Claude：Opus / Sonnet / Haiku / Fable / Mythos（认不出的排后面）
+  ///   GPT：GPT x 各版本 → Codex → o 系列（o1 / o3 / o4 …）→ Image（生图）
+  ///   Grok：Grok 4 → Grok Build → Grok Composer → Image（生图）→ Video（生视频）
+  /// “其他”永远排最后。
+  static int familyRank(AipModelCategory category, String family) {
+    if (family == other.label) return 1 << 20;
+    final order = _familyOrder[category.id];
+    if (order != null) {
+      final i = order.indexOf(family);
+      return i >= 0 ? i : order.length;
+    }
+    if (category == gpt) {
+      if (family.startsWith('GPT ')) return 0;
+      if (family == 'Codex') return 100;
+      final o = _oFamily.firstMatch(family);
+      if (o != null) return 200 + int.parse(o[1]!);
+      if (family == 'Image') return 300;
+      return 400;
+    }
+    return 500;
   }
 
   /// 这个模型归哪一类。

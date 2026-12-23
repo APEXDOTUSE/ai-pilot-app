@@ -237,8 +237,96 @@ void main() {
           tester.widget<AipTitleModelLabel>(find.byType(AipTitleModelLabel)).fontSize,
           12,
         );
+        // 0.2.14：横屏同样没有方形高亮，命中区至少 32 高、44 宽
+        expect(
+          find.descendant(of: model, matching: find.byType(InkWell)),
+          findsNothing,
+        );
+        final hitSize = tester.getSize(model);
+        expect(hitSize.height, greaterThanOrEqualTo(32));
+        expect(hitSize.width, greaterThanOrEqualTo(44));
         await tester.tap(model);
         expect(modelTaps, 1);
+      });
+    });
+
+    testWidgets('0.2.14 模型标签整行可点：命中区至少 32 高，点文字下边的空白也能打开模型面板', (
+      tester,
+    ) async {
+      await asPhone(() async {
+        await open(tester, logical: const Size(360, 780));
+        final textRect = tester.getRect(inBar(find.text('Claude Opus 5.5 · 高 ▾')));
+        final hitSize = tester.getSize(model);
+        expect(
+          hitSize.height,
+          greaterThanOrEqualTo(32),
+          reason: '模型标签的命中区要够手指按（原来只有 11sp 文字那么高，约 14dp）',
+        );
+        // 点在文字下方 4dp（原来在文字外面、点不开；现在仍在标签的命中区里）
+        await tester.tapAt(
+          Offset(textRect.center.dx, textRect.bottom + 4),
+        );
+        expect(modelTaps, 1, reason: '点第二行文字的边上也能打开模型面板');
+        // 点在文字右边（同一行空白处）
+        final hitRect = tester.getRect(model);
+        if (hitRect.right > textRect.right + 16) {
+          await tester.tapAt(
+            Offset(textRect.right + 10, textRect.center.dy),
+          );
+          expect(modelTaps, 2, reason: '点第二行右侧空白也能打开模型面板');
+        }
+      });
+    });
+
+    testWidgets('0.2.14 标题和模型选择更紧凑；点模型不再有方形变色高亮，改成圆角胶囊反馈，命中区不退化', (
+      tester,
+    ) async {
+      await asPhone(() async {
+        await open(tester, logical: const Size(360, 780));
+        final titleRect = tester.getRect(inBar(find.text('横屏测试对话')));
+        final modelText = inBar(find.text('Claude Opus 5.5 · 高 ▾'));
+        final textRect = tester.getRect(modelText);
+        // 标题和模型选择两行之间的视觉间距（字底到字顶）收紧
+        expect(
+          textRect.top - titleRect.bottom,
+          lessThanOrEqualTo(6),
+          reason: '标题和模型选择的距离太远（原来约 12dp）',
+        );
+        // 命中区不退化：至少 32 高、44 宽
+        final hitRect = tester.getRect(model);
+        expect(hitRect.height, greaterThanOrEqualTo(32));
+        expect(hitRect.width, greaterThanOrEqualTo(44));
+
+        // 不再用 InkWell（那个方形变色高亮）
+        expect(
+          find.descendant(of: model, matching: find.byType(InkWell)),
+          findsNothing,
+          reason: '点击模型标签时不应该出现方形水波纹 / 变色块',
+        );
+        expect(
+          find.descendant(of: model, matching: find.byType(InkResponse)),
+          findsNothing,
+        );
+
+        // 按下时是圆角胶囊（药丸形）的淡色反馈，不是方形色块
+        final gesture = await tester.startGesture(textRect.center);
+        await tester.pump(const Duration(milliseconds: 80));
+        final pill = find.descendant(
+          of: model,
+          matching: find.byType(AnimatedContainer),
+        );
+        expect(pill, findsOneWidget);
+        final deco =
+            tester.widget<AnimatedContainer>(pill).decoration as BoxDecoration?;
+        expect(deco, isNotNull);
+        expect(deco!.color, isNotNull);
+        expect(deco.color!.a, greaterThan(0));
+        final br = deco.borderRadius as BorderRadius?;
+        expect(br, isNotNull);
+        expect(br!.topLeft.x, greaterThanOrEqualTo(16), reason: '圆角，不是方形');
+        await gesture.up();
+        await tester.pumpAndSettle();
+        expect(modelTaps, 1, reason: '松手仍然打开模型面板');
       });
     });
 

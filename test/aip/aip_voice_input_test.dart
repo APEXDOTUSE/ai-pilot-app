@@ -2760,8 +2760,9 @@ void main() {
       expect(textWidget.data, '说话中…');
       expect(textWidget.style!.color!.withValues(alpha: 1), scheme.onSurface);
       expect(textWidget.style!.color!.a, closeTo(.60, .02));
-      expect(textWidget.style!.fontSize, 20);
-      expect(textWidget.style!.fontWeight, FontWeight.w600);
+      // 0.2.14：正文和发送消息气泡同一份字体（移动端 15.5sp、常规字重 w400），不再是 20sp w600
+      expect(textWidget.style!.fontSize, 15.5);
+      expect(textWidget.style!.fontWeight, FontWeight.w400);
       final emptyWidth = tester.getRect(panel).width;
       expect(emptyWidth, lessThan(160), reason: '空态是小气泡');
       // 状态行在气泡上方 10dp：● 正在聆听 00:01 + 5 根小波形（12sp 白 66%）；气泡里没有头部行 /
@@ -3175,6 +3176,108 @@ void main() {
       expect(deco.color!.a, 1.0, reason: '不透明，浮层盖着暗色遮罩也不变透');
       await moveToTarget(tester, finger, cancelTarget);
       await holdLongEnough(tester, finger);
+      await settle(tester, 12);
+      await finishUp(tester);
+    });
+
+    testWidgets('0.2.14 语音识别气泡正文和发送消息气泡同一份字体（浅色）：15.5sp 常规字重 w400、行高 1.4，不再 20sp w600；取消碎裂层同一份样式', (
+      tester,
+    ) async {
+      await open(tester);
+      final ctx = tester.element(find.byType(ChatInputBar));
+      final theme = Theme.of(ctx);
+      final (finger, peer) = await holdInput(tester);
+      final emptyStyle = tester
+          .widget<Text>(find.byKey(const ValueKey('aip-hold-text')))
+          .style!;
+      expect(emptyStyle.fontWeight, FontWeight.w400, reason: '空态占位也是常规字重');
+      expect(emptyStyle.fontSize, 15.5);
+      peer.partial(0, '明天下午三点开会，记得带上资料');
+      await settle(tester, 4);
+      final body = tester
+          .widget<Text>(find.byKey(const ValueKey('aip-hold-text')))
+          .style!;
+      expect(
+        body.fontWeight,
+        FontWeight.w400,
+        reason: '和发送消息气泡正文一样是常规字重（用户反馈“语音输入的字体那么粗”，不再 w600）',
+      );
+      expect(
+        body.fontSize,
+        15.5,
+        reason: '和发送消息气泡正文字号一致（移动端 15.5sp，不再 20sp）',
+      );
+      expect(body.height, 1.4);
+      expect(body.color!.a, 1);
+      // 发送消息气泡正文 = 主题 bodyMedium（w400）+ 15.5sp + 行高 1.4（chatSentBubbleTextStyle，
+      // 见 lib/features/chat/widgets/chat_surface.dart；test/features/chat/widgets/
+      // chat_bubble_style_overrides_test.dart 的 0.2.14 用例把真实用户气泡和它逐项比对）。
+      expect(
+        body.fontWeight,
+        theme.textTheme.bodyMedium!.fontWeight,
+        reason: '字重 = 主题 bodyMedium（发送消息气泡正文的常规字重）',
+      );
+      expect(body.fontSize, 15.5);
+      expect(body.letterSpacing, theme.textTheme.bodyMedium!.letterSpacing);
+      expect(body.fontFamilyFallback, theme.textTheme.bodyMedium!.fontFamilyFallback);
+      // 取消：碎裂层（TextPainter 直接画字）用同一份样式，字形和颜色都一致
+      await moveToTarget(tester, finger, cancelTarget);
+      await holdLongEnough(tester, finger);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 16));
+      final shatter = tester.widget(
+        find.byKey(const ValueKey('aip-hold-shatter')),
+      );
+      final shatterStyle = (shatter as dynamic).style as TextStyle;
+      expect(shatterStyle.fontWeight, body.fontWeight, reason: '碎裂层字重和气泡正文一致');
+      expect(shatterStyle.fontSize, body.fontSize, reason: '碎裂层字号和气泡正文一致');
+      expect(shatterStyle.height, body.height);
+      expect(shatterStyle.letterSpacing, body.letterSpacing);
+      expect(shatterStyle.color, body.color);
+      await settle(tester, 12);
+      await finishUp(tester);
+    });
+
+    testWidgets('0.2.14 语音识别气泡正文和发送消息气泡同一份字体（深色）：15.5sp 常规字重 w400；取消碎裂层同一份样式', (
+      tester,
+    ) async {
+      final dark = ThemeData(
+        useMaterial3: true,
+        brightness: Brightness.dark,
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: const Color(0xFF4D5C92),
+          brightness: Brightness.dark,
+        ),
+      );
+      await open(tester, theme: dark);
+      final (finger, peer) = await holdInput(tester);
+      peer.partial(0, '明天下午三点开会，记得带上资料');
+      await settle(tester, 4);
+      final body = tester
+          .widget<Text>(find.byKey(const ValueKey('aip-hold-text')))
+          .style!;
+      expect(body.fontWeight, FontWeight.w400, reason: '深色也是常规字重');
+      expect(body.fontSize, 15.5, reason: '深色也是 15.5sp');
+      expect(body.height, 1.4);
+      expect(
+        body.fontWeight,
+        Theme.of(
+              tester.element(find.byType(ChatInputBar)),
+            ).textTheme.bodyMedium!.fontWeight ??
+            FontWeight.w400,
+      );
+      expect(body.color!.withValues(alpha: 1), dark.colorScheme.onSurface);
+      await moveToTarget(tester, finger, cancelTarget);
+      await holdLongEnough(tester, finger);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 16));
+      final shatter = tester.widget(
+        find.byKey(const ValueKey('aip-hold-shatter')),
+      );
+      final shatterStyle = (shatter as dynamic).style as TextStyle;
+      expect(shatterStyle.fontWeight, body.fontWeight);
+      expect(shatterStyle.fontSize, body.fontSize);
+      expect(shatterStyle.color, body.color);
       await settle(tester, 12);
       await finishUp(tester);
     });

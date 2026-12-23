@@ -1,4 +1,4 @@
-// AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-22. See MODIFICATIONS.md.
+// AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-23. See MODIFICATIONS.md.
 import 'package:Kelivo/aip/aip_compare.dart';
 import 'package:Kelivo/aip/aip_config.dart';
 import 'package:Kelivo/aip/aip_thinking.dart';
@@ -2450,11 +2450,9 @@ class _ChatMessageWidgetState extends State<ChatMessageWidget> {
                 start: start,
                 end: end,
               ),
-        style: TextStyle(
-          fontSize: baseUser,
-          height: 1.4,
-          color: chatSurfacePlainTextColor(context, isUser: true),
-        ),
+        // 0.2.14：正文样式抽成 chatSentBubbleTextStyle，按住说话的识别气泡正文用同一份
+        // （15.5sp 常规字重 w400、行高 1.4、气泡文字色）。
+        style: chatSentBubbleTextStyle(context),
       );
     }
 

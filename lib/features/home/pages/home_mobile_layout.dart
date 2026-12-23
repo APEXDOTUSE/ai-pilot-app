@@ -1,4 +1,4 @@
-// AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-22. See MODIFICATIONS.md.
+// AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-23. See MODIFICATIONS.md.
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart'
@@ -185,6 +185,7 @@ class HomeMobileScaffold extends StatelessWidget {
             onTap: onSelectModel,
             color: cs.onSurface.withValues(alpha: 0.6),
             fontSize: compact ? 12 : 11,
+            alignment: compact ? Alignment.centerLeft : Alignment.topLeft,
           )
         : null;
     final conversationTitle = ConversationTitleBuilder(
@@ -210,10 +211,8 @@ class HomeMobileScaffold extends StatelessWidget {
       children: [
         conversationTitle,
         if (modelLabel != null)
-          Padding(
-            padding: const EdgeInsets.only(top: 2),
-            child: modelLabel,
-          ),
+          // 0.2.14：标签文字贴顶（多出来的命中区留在下面），和标题的间距收紧。
+          modelLabel,
       ],
     );
     final Widget compactTitle = Row(
@@ -634,7 +633,9 @@ class _GlassCircleButtonState extends State<_GlassCircleButton> {
 /// AI Pilot（0.2.10）：标题栏第二行——“模型名 · 思考强度 ▾”（如 Claude Opus 5.5 · 高 ▾），
 /// 点一下打开模型 + 思考强度面板（见 home_page.dart 的 onSelectModel）。
 /// modelStrengthLabel 为空时沿用原来的“模型名 (服务商)”。
-class AipTitleModelLabel extends StatelessWidget {
+/// 0.2.14：不用 InkWell（点一下会浮出方形变色高亮，很粗糙）；改成无水波纹的
+/// GestureDetector + 按下时的圆角胶囊淡色反馈。
+class AipTitleModelLabel extends StatefulWidget {
   const AipTitleModelLabel({
     super.key,
     required this.modelDisplay,
@@ -643,6 +644,7 @@ class AipTitleModelLabel extends StatelessWidget {
     required this.onTap,
     required this.color,
     this.fontSize = 11,
+    this.alignment = Alignment.centerLeft,
   });
 
   final String modelDisplay;
@@ -654,24 +656,70 @@ class AipTitleModelLabel extends StatelessWidget {
   /// 竖屏第二行是 11；横屏并进标题那一行时用 12（0.2.12）。
   final double fontSize;
 
+  /// 文字在命中区里的位置：竖屏贴顶（收紧和标题的间距，多出来的命中区留在下面），
+  /// 横屏垂直居中。
+  final Alignment alignment;
+
+  @override
+  State<AipTitleModelLabel> createState() => _AipTitleModelLabelState();
+}
+
+class _AipTitleModelLabelState extends State<AipTitleModelLabel> {
+  bool _pressed = false;
+
+  void _setPressed(bool value) {
+    if (_pressed == value || !mounted) return;
+    setState(() => _pressed = value);
+  }
+
   @override
   Widget build(BuildContext context) {
-    final label = modelStrengthLabel;
-    return InkWell(
-      key: const ValueKey('aip-title-model'),
-      borderRadius: BorderRadius.circular(6),
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 0),
-        child: AnimatedTextSwap(
-          text: label != null ? '$label ▾' : '$modelDisplay ($providerName)',
-          style: TextStyle(
-            fontSize: fontSize,
-            color: color,
-            fontWeight: AppFontWeights.medium,
+    final label = widget.modelStrengthLabel;
+    // 0.2.14：整行都是命中区。原来 InkWell 只包着 11sp 的文字（约 14dp 高、宽也只到文字末尾），
+    // 手指点在文字上下的空白或右侧经常点不开。现在最小 32 高（放进 56 / 44 的标题栏不会挤），
+    // Align(heightFactor: 1) 把宽度铺满标题栏里这一行剩下的位置。
+    // 按下反馈是贴字的圆角胶囊（BorderRadius 999），没有方形水波纹 / 高亮块。
+    // 按下用 Listener 直接跟指针事件，和页面里其他手势竞争时也能立刻显示胶囊反馈
+    // （GestureDetector 的 onTapDown 在竞争手势决出前要等 100ms）。
+    return Semantics(
+      button: true,
+      child: Listener(
+        onPointerDown: (_) => _setPressed(true),
+        onPointerUp: (_) => _setPressed(false),
+        onPointerCancel: (_) => _setPressed(false),
+        child: GestureDetector(
+          key: const ValueKey('aip-title-model'),
+          behavior: HitTestBehavior.opaque,
+          onTap: widget.onTap,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 32, minWidth: 44),
+            child: Align(
+              alignment: widget.alignment,
+              heightFactor: 1,
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 110),
+                curve: Curves.easeOut,
+                decoration: BoxDecoration(
+                  color: _pressed
+                      ? widget.color.withValues(alpha: 0.12)
+                      : Colors.transparent,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: AnimatedTextSwap(
+                  text: label != null
+                      ? '$label ▾'
+                      : '${widget.modelDisplay} (${widget.providerName})',
+                  style: TextStyle(
+                    fontSize: widget.fontSize,
+                    color: widget.color,
+                    fontWeight: AppFontWeights.medium,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ),
           ),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
         ),
       ),
     );

@@ -3,6 +3,10 @@
 // 账号有 GPT 分组（GPT 服务商已启用、有密钥）时，聊天请求里声明 image_gen，
 // 由模型自己决定何时调用；没有 GPT 分组时不声明。调用时用 GPT 那把专用密钥
 // 调 /v1/images/generations（带参考图时走 /v1/images/edits，由 openai_images 决定）。
+// 0.2.14：Grok 分组也能生图（grok-imagine-image*，网关 sub2api 同样走 OpenAI 兼容的
+// /v1/images/generations，转发到 xAI，参数 size 会被换算成 resolution + aspect_ratio，
+// 不支持 quality）。设置里可以选用哪个生图模型（settings.aipImageModel），没选或不在
+// 清单里时按默认偏好：gpt-image-2.6-sunburst → gpt-image-2（和桌面版 Pilot Chat 一致）。
 // 画好的图作为工具结果里的图片回给模型（模型能看到自己画的图），同时显示在对话里、
 // 记进聊天记录，之后的轮次里还能当参考图接着改。
 // 做法和桌面 Pilot Chat v2 的 DRAW_TOOL / pcgen 对齐（参数、画幅提示、默认模型、参考图规则）。
@@ -31,7 +35,10 @@ typedef AipImageGenSend =
 abstract final class AipImageGen {
   static const String toolName = 'image_gen';
 
-  /// 平台模型清单里没有生图模型时用的默认值（和桌面端 pcgen.DEFAULT_MODEL 一致）。
+  /// 平台模型清单里有生图模型时优先用的模型（和桌面端 PREFERRED_IMAGE_MODEL 一致）。
+  static const String preferredModel = 'gpt-image-2.6-sunburst';
+
+  /// 没有 2.6-sunburst、或清单里没有生图模型时用的默认值（和桌面端 pcgen.DEFAULT_MODEL 一致）。
   static const String defaultModel = 'gpt-image-2';
 
   static const int maxRefs = 5;
@@ -112,30 +119,119 @@ abstract final class AipImageGen {
     return cfg;
   }
 
-  /// 这次聊天要不要声明 image_gen：有 GPT 分组就声明。
+  /// 账号的 Grok 分组（能生图）：Grok 服务商已启用且有密钥。没有就返回 null。
+  static ProviderConfig? grokConfig(SettingsProvider settings) {
+    final cfg = settings.getProviderConfig(AipConfig.grokProviderKey);
+    if (!cfg.enabled || cfg.apiKey.trim().isEmpty) return null;
+    return cfg;
+  }
+
+  /// 这次聊天要不要声明 image_gen：有 GPT 分组，或 Grok 分组里有生图模型。
   static Map<String, dynamic>? toolDefinitionFor(SettingsProvider settings) {
-    return gptConfig(settings) == null ? null : definition;
+    return _hasImageProvider(settings) ? definition : null;
   }
 
-  /// 生图模型：GPT 模型清单里的 gpt-image-* / dall-e-*，优先 gpt-image-2；
-  /// 清单里没有就退回默认的 gpt-image-2（和桌面端 genState 一致）。
-  static String modelFor(ProviderConfig gpt) {
-    final ids = [
-      for (final id in gpt.models)
-        if (_imageModelId.hasMatch(id)) id,
+  static bool _hasImageProvider(SettingsProvider settings) =>
+      gptConfig(settings) != null || _grokImageModels(settings).isNotEmpty;
+
+  static List<String> _grokImageModels(SettingsProvider settings) {
+    final grok = grokConfig(settings);
+    if (grok == null) return const <String>[];
+    return [
+      for (final id in imageModelsIn(grok))
+        if (_isGrokImageModel(id)) id,
     ];
-    if (ids.isEmpty) return defaultModel;
-    if (ids.contains(defaultModel)) return defaultModel;
-    for (final id in ids) {
-      if (id.startsWith('gpt-image-2.6')) return id;
-    }
-    return ids.first;
   }
 
-  static final RegExp _imageModelId = RegExp(
+  static String _tail(String id) {
+    final t = id.trim();
+    final slash = t.lastIndexOf('/');
+    return slash >= 0 ? t.substring(slash + 1) : t;
+  }
+
+  static bool _isGrokImageModel(String id) =>
+      _grokImageModelId.hasMatch(_tail(id));
+
+  static final RegExp _gptImageModelId = RegExp(
     r'^(?:gpt-image|chatgpt-image|dall-e)',
     caseSensitive: false,
   );
+
+  /// Grok 生图模型：grok-imagine-image*（grok-imagine-video* 是视频，不算）。
+  static final RegExp _grokImageModelId = RegExp(
+    r'^grok-imagine-image(?:[-_.]|$)',
+    caseSensitive: false,
+  );
+
+  /// 某个服务商配置里能用来生图的模型（GPT：gpt-image-* / chatgpt-image-* / dall-e-*；
+  /// Grok：grok-imagine-image*），保持清单顺序、去重。
+  static List<String> imageModelsIn(ProviderConfig cfg) {
+    final out = <String>[];
+    for (final raw in cfg.models) {
+      final id = raw.trim();
+      if (id.isEmpty) continue;
+      if (!_gptImageModelId.hasMatch(_tail(id)) && !_isGrokImageModel(id)) {
+        continue;
+      }
+      if (!out.contains(id)) out.add(id);
+    }
+    return out;
+  }
+
+  /// 设置里“生图模型”可选的模型：GPT 的生图模型在前，Grok 的生图模型在后。
+  static List<String> availableModels(SettingsProvider settings) {
+    final out = <String>[];
+    final gpt = gptConfig(settings);
+    if (gpt != null) {
+      for (final id in imageModelsIn(gpt)) {
+        if (!out.contains(id)) out.add(id);
+      }
+    }
+    for (final id in _grokImageModels(settings)) {
+      if (!out.contains(id)) out.add(id);
+    }
+    return out;
+  }
+
+  /// 默认偏好（和桌面版 pickDefImage 一致）：清单里有 gpt-image-2.6-sunburst 用它，
+  /// 否则有 gpt-image-2 用它，再否则取第一个；清单里没有生图模型就退回 gpt-image-2。
+  static String pickDefaultModel(List<String> ids) {
+    if (ids.isEmpty) return defaultModel;
+    if (ids.contains(preferredModel)) return preferredModel;
+    if (ids.contains(defaultModel)) return defaultModel;
+    return ids.first;
+  }
+
+  /// 生图模型：GPT 模型清单里的 gpt-image-* / dall-e-*，按默认偏好顺序选。
+  static String modelFor(ProviderConfig gpt) {
+    return pickDefaultModel([
+      for (final id in imageModelsIn(gpt))
+        if (!_isGrokImageModel(id)) id,
+    ]);
+  }
+
+  /// 这次 image_gen 实际用哪个模型：用户在设置里选的模型在清单里就用它；
+  /// 没选或已不在清单里，按默认偏好（2.6-sunburst → 2）回退。
+  static String resolveModel(SettingsProvider settings) {
+    final available = availableModels(settings);
+    final saved = settings.aipImageModel.trim();
+    if (saved.isNotEmpty && available.contains(saved)) return saved;
+    final gpt = gptConfig(settings);
+    if (gpt != null) return modelFor(gpt);
+    final grokIds = _grokImageModels(settings);
+    if (grokIds.isNotEmpty) return grokIds.first;
+    return defaultModel;
+  }
+
+  /// 模型属于哪个服务商的配置：Grok 的生图模型用 Grok 分组，其余用 GPT 分组。
+  static ProviderConfig? _providerForModel(
+    SettingsProvider settings,
+    String model,
+  ) {
+    return _isGrokImageModel(model)
+        ? grokConfig(settings)
+        : gptConfig(settings);
+  }
 
   /// 画质：不认识的或这个模型不支持的退回（和桌面端 caps 一致：认识的模型四档都有，别的没有 low）。
   static String qualityFor(String model, String? requested) {
@@ -281,9 +377,8 @@ abstract final class AipImageGen {
     String? toolCallId,
     AipImageGenSend? send,
   }) async {
-    final gpt = gptConfig(settings);
-    if (gpt == null) {
-      return '图没有画成：账号没有 GPT 分组，不能生图。简短告诉用户需要 GPT 分组，不要再调用这个工具。';
+    if (!_hasImageProvider(settings)) {
+      return '图没有画成：账号没有可用的生图分组（GPT / Grok），不能生图。简短告诉用户需要 GPT 或 Grok 分组，不要再调用这个工具。';
     }
     var prompt = (args['prompt'] ?? '').toString().trim();
     if (prompt.isEmpty) {
@@ -291,7 +386,12 @@ abstract final class AipImageGen {
     }
     if (prompt.length > maxPrompt) prompt = prompt.substring(0, maxPrompt);
     final ratio = ratioFor(args['aspect_ratio']);
-    final model = modelFor(gpt);
+    final model = resolveModel(settings);
+    final provider = _providerForModel(settings, model);
+    if (provider == null) {
+      return '图没有画成：账号没有可用的生图分组（GPT / Grok），不能生图。简短告诉用户需要 GPT 或 Grok 分组，不要再调用这个工具。';
+    }
+    final isGrok = _isGrokImageModel(model);
     final quality = qualityFor(model, (args['quality'] ?? '').toString());
     final n = countFor(args['n']);
     final rawRefs = args['refs'];
@@ -312,11 +412,12 @@ abstract final class AipImageGen {
     final body = <String, dynamic>{
       'n': n,
       'size': _sizes[ratio],
-      'quality': quality,
+      // Grok Imagine 没有 quality 参数（网关原样转发给 xAI，多带可能被拒）
+      if (!isGrok) 'quality': quality,
     };
     final uris = <String>[];
     try {
-      final stream = (send ?? _send)(gpt, model, [
+      final stream = (send ?? _send)(provider, model, [
         {'role': 'user', 'content': fullPrompt},
       ], userImagePaths: refs.isEmpty ? null : refs, extraBody: body);
       await for (final chunk in stream) {
@@ -348,14 +449,14 @@ abstract final class AipImageGen {
   }
 
   static Stream<StreamChunk> _send(
-    ProviderConfig gpt,
+    ProviderConfig provider,
     String modelId,
     List<Map<String, dynamic>> messages, {
     List<String>? userImagePaths,
     Map<String, dynamic>? extraBody,
   }) {
     return ChatApiService.sendMessageStream(
-      config: gpt,
+      config: provider,
       modelId: modelId,
       messages: messages,
       userImagePaths: userImagePaths,
@@ -383,7 +484,7 @@ abstract final class AipImageGen {
       return '图没有画成：这段描述没有通过内容审核。换个说法再调用一次（不要原样重试），或者简短告诉用户换个说法。';
     }
     if (status == 403 || status == 404 || _notAvailable.hasMatch(raw)) {
-      return '图没有画成：这个账号现在不能生图。不要再调用这个工具，简短告诉用户需要 GPT 分组。';
+      return '图没有画成：这个账号现在不能生图。不要再调用这个工具，简短告诉用户需要 GPT 或 Grok 分组。';
     }
     if (status == 429) {
       return '图没有画成：请求太频繁。可以稍后再调用一次，或者告诉用户稍后再试。';

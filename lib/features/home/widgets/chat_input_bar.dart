@@ -1,4 +1,4 @@
-// AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-22. See MODIFICATIONS.md.
+// AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-23. See MODIFICATIONS.md.
 import '../../../shared/utils/attachment_read_labels.dart';
 import '../../../core/models/image_edit_document.dart';
 import '../../chat/pages/image_viewer_page.dart';
@@ -7873,7 +7873,6 @@ class _HoldToTalkPanelState extends State<_HoldToTalkPanel>
   @override
   Widget build(BuildContext context) {
     final size = MediaQuery.sizeOf(context);
-    final theme = Theme.of(context);
     // 0.2.12：识别气泡和聊天里“自己发的消息”气泡同一套渲染（buildChatSentBubble）：
     // 默认样式是主色淡底叠在页面底色上（浅色 ≈#ECEEF4 / 深色 ≈#2A2E3C），文字用 onSurface 系；
     // 实心 / 磨砂 / 自定义样式跟着用户的聊天气泡设置走。
@@ -7940,16 +7939,12 @@ class _HoldToTalkPanelState extends State<_HoldToTalkPanel>
     final countdownLabel = remaining > 0 && remaining <= 10
         ? '还可以说 $remaining 秒'
         : '';
-    // 气泡正文 20sp w600，行高 1.4；和取消碎裂（直接 TextPainter 画字）用同一份样式，
-    // 碎裂的字形才和原来的一致、颜色就是气泡文字色（浅底深字 / 深底浅字）。
-    final textStyle = (theme.textTheme.bodyMedium ?? const TextStyle()).merge(
-      TextStyle(
-        fontSize: 20,
-        height: 1.4,
-        letterSpacing: .1,
-        fontWeight: FontWeight.w600,
-        color: text.isEmpty ? bubbleFg.withValues(alpha: .60) : bubbleFg,
-      ),
+    // 0.2.14：气泡正文和聊天里“自己发的消息”气泡正文同一份字体（chatSentBubbleTextStyle：
+    // 移动端 15.5sp、常规字重 w400、行高 1.4），不再写死 20sp w600（用户反馈“语音输入的字体
+    // 那么粗”）；空态占位文字用同色 60% 透明度。和取消碎裂（直接 TextPainter 画字）用同一份
+    // 样式，碎裂的字形才和原来的一致、颜色就是气泡文字色（浅底深字 / 深底浅字）。
+    final textStyle = chatSentBubbleTextStyle(context).copyWith(
+      color: text.isEmpty ? bubbleFg.withValues(alpha: .60) : bubbleFg,
     );
     final cardText = ConstrainedBox(
       constraints: BoxConstraints(maxHeight: size.height * .28),

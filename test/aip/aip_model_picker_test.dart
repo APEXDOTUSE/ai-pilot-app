@@ -371,6 +371,80 @@ void main() {
     expect(p.picked.single!.modelId, 'gpt-6.2-astra');
   });
 
+  testWidgets('0.2.14 分组顺序与命名：Claude 里 Mythos 独立成组排在 Fable 后面；GPT 里生图模型归 Image 排最后，不再落“其他”', (
+    tester,
+  ) async {
+    final p = await setUpPicker(tester);
+    await tester.runAsync(() async {
+      await p.settings.setAipModels('Claude', const [
+        'claude-opus-5-5',
+        'claude-opus-5-6',
+        'claude-sonnet-5-5',
+        'claude-haiku-5-5',
+        'claude-fable-5-1',
+        'claude-mythos-1',
+      ]);
+      await p.settings.setAipModels('GPT', const [
+        'gpt-6.1-sol',
+        'gpt-5.6',
+        'gpt-5.3-codex',
+        'o3',
+        'o4-mini',
+        'gpt-image-2',
+        'dall-e-3',
+        'chatgpt-image-latest',
+      ]);
+    });
+    await p.open();
+    // Claude：Opus → Sonnet → Haiku → Fable → Mythos，没有“其他”
+    double? prevY;
+    for (final name in ['Opus', 'Sonnet', 'Haiku', 'Fable', 'Mythos']) {
+      final f = family('claude', name);
+      expect(f, findsOneWidget, reason: name);
+      final y = tester.getTopLeft(f).dy;
+      if (prevY != null) {
+        expect(y, greaterThan(prevY), reason: '$name 排在上一组后面');
+      }
+      prevY = y;
+    }
+    expect(family('claude', '其他'), findsNothing);
+    // 展开 Mythos：claude-mythos-1 显示友好名称
+    await tester.ensureVisible(family('claude', 'Mythos'));
+    await settle(tester);
+    await tester.tap(family('claude', 'Mythos'));
+    await settle(tester);
+    expect(row('Claude::claude-mythos-1'), findsOneWidget);
+    expect(find.text('Claude Mythos 1'), findsOneWidget);
+
+    // GPT：GPT 6.1 → GPT 5.6 → Codex → o3 → o4 → Image，没有“其他”
+    await tester.ensureVisible(category('gpt'));
+    await settle(tester);
+    await tester.tap(category('gpt'));
+    await settle(tester);
+    prevY = null;
+    for (final name in ['GPT 6.1', 'GPT 5.6', 'Codex', 'o3', 'o4', 'Image']) {
+      final f = family('gpt', name);
+      expect(f, findsOneWidget, reason: name);
+      final y = tester.getTopLeft(f).dy;
+      if (prevY != null) {
+        expect(y, greaterThan(prevY), reason: '$name 排在上一组后面');
+      }
+      prevY = y;
+    }
+    expect(family('gpt', '其他'), findsNothing);
+    await tester.ensureVisible(family('gpt', 'Image'));
+    await settle(tester);
+    await tester.tap(family('gpt', 'Image'));
+    await settle(tester);
+    expect(row('GPT::gpt-image-2'), findsOneWidget);
+    expect(row('GPT::dall-e-3'), findsOneWidget);
+    expect(row('GPT::chatgpt-image-latest'), findsOneWidget);
+    expect(find.text('GPT Image 2'), findsOneWidget);
+    expect(find.text('DALL-E 3'), findsOneWidget);
+    expect(find.text('ChatGPT Image latest'), findsOneWidget);
+    await close(tester);
+  });
+
   testWidgets('当前模型是 GPT 的：打开就停在 GPT 分类；左右滑能切分类', (tester) async {
     final p = await setUpPicker(
       tester,

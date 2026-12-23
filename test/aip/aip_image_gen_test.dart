@@ -13,6 +13,7 @@ import 'package:Kelivo/aip/gateway_api.dart';
 import 'package:Kelivo/core/models/chat_message.dart';
 import 'package:Kelivo/core/models/message_part.dart';
 import 'package:Kelivo/core/providers/settings_provider.dart';
+import 'package:Kelivo/core/services/api/providers/openai_images.dart';
 import 'package:Kelivo/core/services/api/stream/stream_chunk.dart';
 import 'package:Kelivo/core/services/network/provider_http_exception.dart';
 import 'package:Kelivo/utils/mcp_structured_image.dart';
@@ -24,6 +25,7 @@ import 'fake_gateway.dart';
 
 const _claudeKey = 'sk-claude-0123456789abcdef';
 const _gptKey = 'sk-openai-0123456789abcdef';
+const _grokKey = 'sk-grok-0123456789abcdef';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -34,14 +36,23 @@ void main() {
     gw = FakeGateway();
   });
 
-  Future<SettingsProvider> makeSettings({bool withGpt = true}) async {
+  Future<SettingsProvider> makeSettings({
+    bool withGpt = true,
+    List<String> grokModels = const [],
+  }) async {
+    if (grokModels.isNotEmpty) gw.addGrokGroup();
     gw.keyModels[_claudeKey] = ['claude-opus-5-5'];
     gw.keyModels[_gptKey] = ['gpt-6.1-sol'];
+    if (grokModels.isNotEmpty) gw.keyModels[_grokKey] = grokModels;
     final session = AipSession(
       store: MemoryAipSecureStore(),
       api: GatewayApi(client: gw.client()),
     );
-    await session.loginWithKeys([_claudeKey, if (withGpt) _gptKey]);
+    await session.loginWithKeys([
+      _claudeKey,
+      if (withGpt) _gptKey,
+      if (grokModels.isNotEmpty) _grokKey,
+    ]);
     AipSession.instance = session;
     final harness = await createBusinessTestHarness();
     final settings = SettingsProvider(harness.preferences);
@@ -53,6 +64,10 @@ void main() {
   ProviderConfig gptWith(List<String> models) => ProviderConfig.defaultsFor(
     AipConfig.gptProviderKey,
   ).copyWith(apiKey: _gptKey, enabled: true, models: models);
+
+  ProviderConfig grokWith(List<String> models) => ProviderConfig.defaultsFor(
+    AipConfig.grokProviderKey,
+  ).copyWith(apiKey: _grokKey, enabled: true, models: models);
 
   ChatMessage userMsg(List<MessagePart> parts) => ChatMessage(
     role: 'user',
@@ -100,10 +115,18 @@ void main() {
       expect(AipImageGen.toolDefinitionFor(noGpt), isNull);
     });
 
-    test('生图模型：优先 gpt-image-2，其次 gpt-image-2.6*，再其次第一个生图模型，没有就用默认', () {
+    test('生图模型默认偏好和桌面版一致：gpt-image-2.6-sunburst → gpt-image-2 → 第一个，没有就用默认', () {
       expect(
-        AipImageGen.modelFor(gptWith(['gpt-6.1-sol', 'gpt-image-2.6'])),
-        'gpt-image-2.6',
+        AipImageGen.modelFor(
+          gptWith(['gpt-6.1-sol', 'gpt-image-2', 'gpt-image-2.6-sunburst']),
+        ),
+        'gpt-image-2.6-sunburst',
+      );
+      expect(
+        AipImageGen.modelFor(
+          gptWith(['gpt-image-2', 'gpt-image-2.6-sunburst']),
+        ),
+        'gpt-image-2.6-sunburst',
       );
       expect(
         AipImageGen.modelFor(
@@ -111,11 +134,107 @@ void main() {
         ),
         'gpt-image-2',
       );
+      // 清单里还有别的 2.6 但没有 2.6-sunburst / 2 时，取第一个生图模型
+      expect(
+        AipImageGen.modelFor(gptWith(['gpt-6.1-sol', 'gpt-image-2.6'])),
+        'gpt-image-2.6',
+      );
       expect(
         AipImageGen.modelFor(gptWith(['gpt-6.1-sol', 'dall-e-3', 'gpt-image-1'])),
         'dall-e-3',
       );
       expect(AipImageGen.modelFor(gptWith(['gpt-6.1-sol'])), 'gpt-image-2');
+    });
+
+    test('可选生图模型：GPT 的 gpt-image-* / dall-e-* 在前，Grok 的 grok-imagine-image* 在后；聊天和视频模型不列', () async {
+      final settings = await makeSettings(grokModels: ['grok-imagine-image']);
+      await settings.setProviderConfig(
+        'GPT',
+        gptWith(['gpt-6.1-sol', 'gpt-image-2', 'gpt-image-2.6-sunburst', 'dall-e-3']),
+      );
+      await settings.setProviderConfig(
+        'Grok',
+        grokWith([
+          'grok-4.1',
+          'grok-imagine-video',
+          'grok-imagine-image',
+          'grok-imagine-image-2.0',
+        ]),
+      );
+      expect(AipImageGen.availableModels(settings), [
+        'gpt-image-2',
+        'gpt-image-2.6-sunburst',
+        'dall-e-3',
+        'grok-imagine-image',
+        'grok-imagine-image-2.0',
+      ]);
+    });
+
+    test('resolveModel：用户选的模型在清单里就用它；没选或不在清单就按默认偏好回退', () async {
+      final settings = await makeSettings(grokModels: ['grok-imagine-image']);
+      await settings.setProviderConfig(
+        'GPT',
+        gptWith(['gpt-image-2', 'gpt-image-2.6-sunburst']),
+      );
+      await settings.setProviderConfig(
+        'Grok',
+        grokWith(['grok-imagine-image']),
+      );
+      expect(AipImageGen.resolveModel(settings), 'gpt-image-2.6-sunburst');
+
+      await settings.setAipImageModel('grok-imagine-image');
+      expect(AipImageGen.resolveModel(settings), 'grok-imagine-image');
+
+      // 选的模型不在清单里：回退到默认偏好顺序
+      await settings.setAipImageModel('gpt-image-1.5');
+      expect(AipImageGen.resolveModel(settings), 'gpt-image-2.6-sunburst');
+
+      // 清单里有 1.5 和 2（没有 sunburst）：选了就用，没选回退到 2
+      await settings.setProviderConfig(
+        'GPT',
+        gptWith(['gpt-image-1.5', 'gpt-image-2', 'gpt-image-2.6']),
+      );
+      expect(AipImageGen.resolveModel(settings), 'gpt-image-1.5');
+      await settings.setAipImageModel('');
+      expect(AipImageGen.resolveModel(settings), 'gpt-image-2');
+    });
+
+    test('只有 Grok 分组：能用 grok-imagine-image 生图，也声明 image_gen；没有 GPT 也没有 Grok 就不声明', () async {
+      final settings = await makeSettings(
+        withGpt: false,
+        grokModels: ['grok-4.1', 'grok-imagine-image'],
+      );
+      await settings.setProviderConfig(
+        'Grok',
+        grokWith(['grok-4.1', 'grok-imagine-image', 'grok-imagine-image-2.0']),
+      );
+      expect(AipImageGen.gptConfig(settings), isNull);
+      expect(AipImageGen.grokConfig(settings), isNotNull);
+      expect(AipImageGen.toolDefinitionFor(settings), isNotNull);
+      expect(AipImageGen.resolveModel(settings), 'grok-imagine-image');
+
+      final none = await makeSettings(withGpt: false);
+      expect(AipImageGen.grokConfig(none), isNull);
+      expect(AipImageGen.toolDefinitionFor(none), isNull);
+    });
+
+    test('Grok 生图模型走 OpenAI 兼容的 /v1/images/generations（不是聊天接口）', () {
+      final grok = grokWith([
+        'grok-4.1',
+        'grok-imagine-image',
+        'grok-imagine-image-2.0',
+        'grok-imagine-image-quality',
+        'grok-imagine-video',
+      ]);
+      for (final id in const [
+        'grok-imagine-image',
+        'grok-imagine-image-2.0',
+        'grok-imagine-image-quality',
+      ]) {
+        expect(shouldUseOpenAIImagesApi(grok, id), isTrue, reason: id);
+      }
+      expect(shouldUseOpenAIImagesApi(grok, 'grok-4.1'), isFalse);
+      expect(shouldUseOpenAIImagesApi(grok, 'grok-imagine-video'), isFalse);
     });
 
     test('画质：认识的模型四档都有；不认识的模型 low 抬成 high；乱写的回 auto', () {
@@ -312,6 +431,76 @@ void main() {
       expect(uris, ['https://x/0.png', 'https://x/1.png']);
     });
 
+    test('调用时按偏好选模型：GPT 默认 gpt-image-2.6-sunburst；选了 Grok 就用 Grok 的配置和密钥，且不带 quality', () async {
+      final settings = await makeSettings(grokModels: ['grok-imagine-image']);
+      await settings.setProviderConfig(
+        'GPT',
+        gptWith(['gpt-6.1-sol', 'gpt-image-2', 'gpt-image-2.6-sunburst']),
+      );
+      await settings.setProviderConfig(
+        'Grok',
+        grokWith(['grok-4.1', 'grok-imagine-image', 'grok-imagine-video']),
+      );
+
+      Future<(ProviderConfig?, String?, Map<String, dynamic>?)> runOnce() async {
+        ProviderConfig? cfg;
+        String? model;
+        Map<String, dynamic>? body;
+        await AipImageGen.run(
+          settings: settings,
+          toolCallId: 'toolu_p',
+          args: {
+            'prompt': '一只猫',
+            'aspect_ratio': '1:1',
+            'quality': 'low',
+            'n': 1,
+          },
+          send: (c, m, messages, {userImagePaths, extraBody}) {
+            cfg = c;
+            model = m;
+            body = extraBody;
+            return Stream.fromIterable(const [
+              ImageSnapshot(id: 'i0', data: 'https://x/0.png'),
+            ]);
+          },
+        );
+        return (cfg, model, body);
+      }
+
+      final a = await runOnce();
+      expect(a.$1?.apiKey, _gptKey);
+      expect(a.$2, 'gpt-image-2.6-sunburst');
+      expect(a.$3, {'n': 1, 'size': '1024x1024', 'quality': 'low'});
+
+      await settings.setAipImageModel('grok-imagine-image');
+      final b = await runOnce();
+      expect(b.$1?.apiKey, _grokKey);
+      expect(b.$2, 'grok-imagine-image');
+      // Grok Imagine 没有 quality 参数，不发
+      expect(b.$3, {'n': 1, 'size': '1024x1024'});
+    });
+
+    test('用户选的模型已从清单消失：回退到默认偏好 gpt-image-2', () async {
+      final settings = await makeSettings();
+      await settings.setProviderConfig(
+        'GPT',
+        gptWith(['gpt-image-2', 'gpt-image-2.6-sunburst']),
+      );
+      await settings.setAipImageModel('gpt-image-1.5');
+      String? sentModel;
+      await AipImageGen.run(
+        settings: settings,
+        args: {'prompt': '猫'},
+        send: (c, m, messages, {userImagePaths, extraBody}) {
+          sentModel = m;
+          return Stream.fromIterable(const [
+            ImageSnapshot(id: 'i0', data: 'https://x/0.png'),
+          ]);
+        },
+      );
+      expect(sentModel, 'gpt-image-2.6-sunburst');
+    });
+
     test('改图：refs 解析成参考图传给生图接口，结果说明用了几张参考图', () async {
       final settings = await makeSettings();
       final history = [
@@ -353,7 +542,8 @@ void main() {
         args: {'prompt': '猫'},
         send: (g, m, ms, {userImagePaths, extraBody}) => never(),
       );
-      expect(a, contains('没有 GPT 分组'));
+      expect(a, contains('没有可用的生图分组'));
+      expect(a, contains('GPT'));
       final settings = await makeSettings();
       final b = await AipImageGen.run(
         settings: settings,
@@ -405,11 +595,11 @@ void main() {
       );
       expect(
         AipImageGen.failureText(httpErr(403, 'no permission')),
-        contains('需要 GPT 分组'),
+        contains('需要 GPT 或 Grok 分组'),
       );
       expect(
         AipImageGen.failureText(httpErr(404, 'model not found')),
-        contains('需要 GPT 分组'),
+        contains('需要 GPT 或 Grok 分组'),
       );
       expect(
         AipImageGen.failureText(

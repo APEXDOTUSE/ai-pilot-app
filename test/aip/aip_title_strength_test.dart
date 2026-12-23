@@ -49,6 +49,68 @@ void main() {
       expect(taps, 1);
     });
 
+    testWidgets('0.2.14 模型标签点击无方形高亮：浅色 / 深色都是圆角胶囊反馈，命中区 ≥ 32 高 ≥ 44 宽', (
+      tester,
+    ) async {
+      for (final brightness in [Brightness.light, Brightness.dark]) {
+        var taps = 0;
+        final scheme = ThemeData(brightness: brightness).colorScheme;
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: ThemeData(brightness: brightness),
+            home: Scaffold(
+              body: Center(
+                child: AipTitleModelLabel(
+                  modelDisplay: 'Claude Opus 5.5',
+                  providerName: 'Claude',
+                  modelStrengthLabel: 'Claude Opus 5.5 · 高',
+                  onTap: () => taps++,
+                  color: scheme.onSurface.withValues(alpha: 0.6),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 400));
+        final model = find.byKey(const ValueKey('aip-title-model'));
+        expect(find.text('Claude Opus 5.5 · 高 ▾'), findsOneWidget);
+        final size = tester.getSize(model);
+        expect(size.height, greaterThanOrEqualTo(32), reason: '$brightness');
+        expect(size.width, greaterThanOrEqualTo(44), reason: '$brightness');
+        // 没有 InkWell / InkResponse（方形高亮）
+        expect(
+          find.descendant(of: model, matching: find.byType(InkWell)),
+          findsNothing,
+          reason: '$brightness',
+        );
+        expect(
+          find.descendant(of: model, matching: find.byType(InkResponse)),
+          findsNothing,
+          reason: '$brightness',
+        );
+        // 按下：圆角胶囊的淡色反馈；两种主题都正常
+        final gesture = await tester.startGesture(
+          tester.getCenter(find.text('Claude Opus 5.5 · 高 ▾')),
+        );
+        await tester.pump(const Duration(milliseconds: 80));
+        final pill = find.descendant(
+          of: model,
+          matching: find.byType(AnimatedContainer),
+        );
+        expect(pill, findsOneWidget, reason: '$brightness');
+        final deco =
+            tester.widget<AnimatedContainer>(pill).decoration as BoxDecoration?;
+        expect(deco?.color, isNotNull, reason: '$brightness');
+        expect(deco!.color!.a, greaterThan(0), reason: '$brightness');
+        final br = deco.borderRadius as BorderRadius?;
+        expect(br, isNotNull, reason: '$brightness');
+        expect(br!.topLeft.x, greaterThanOrEqualTo(16), reason: '$brightness');
+        await gesture.up();
+        await tester.pumpAndSettle();
+        expect(taps, 1, reason: '$brightness');
+      }
+    });
+
     testWidgets('没有强度（模型不支持推理）时沿用原来的“模型名 (服务商)”', (tester) async {
       await tester.pumpWidget(
         MaterialApp(

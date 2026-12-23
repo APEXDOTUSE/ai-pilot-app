@@ -1,4 +1,4 @@
-// AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-22. See MODIFICATIONS.md.
+// AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-23. See MODIFICATIONS.md.
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -366,6 +366,108 @@ void main() {
         reason: '聊天里的用户气泡底色 = chatSentBubbleColors（识别气泡也调它，两边不会再有 12/255 的色差）',
       );
       expect(deco?.color?.a, 1.0, reason: '叠在页面底色上，不透明');
+    },
+  );
+
+  testWidgets(
+    '0.2.14 发送消息气泡正文和按住说话识别气泡同一份字体（chatSentBubbleTextStyle：移动端 15.5sp、常规字重 w400；用户 Markdown 开 / 关都一样）',
+    (tester) async {
+      for (final markdown in [false, true]) {
+        final harness = await createBusinessTestHarness();
+        final settings = SettingsProvider(harness.preferences);
+        await settings.loaded;
+        await settings.setEnableAssistantMarkdown(false);
+        await settings.setEnableUserMarkdown(markdown);
+        const userId = 'user-sent-bubble-font';
+        const content = '语音输入字体';
+        TextStyle? sentStyle;
+        await tester.pumpWidget(
+          MultiProvider(
+            providers: [
+              ChangeNotifierProvider<SettingsProvider>.value(value: settings),
+              ChangeNotifierProvider(
+                create: (_) =>
+                    TtsProvider(preferences: createBusinessTestPreferences()),
+              ),
+              ChangeNotifierProvider(
+                create: (_) =>
+                    UserProvider(preferences: createBusinessTestPreferences()),
+              ),
+              ChangeNotifierProvider(create: (_) => ToolApprovalService()),
+              ChangeNotifierProvider(create: (_) => AskUserInteractionService()),
+            ],
+            child: MaterialApp(
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: Scaffold(
+                body: Builder(
+                  builder: (context) {
+                    sentStyle = chatSentBubbleTextStyle(context);
+                    return ChatMessageWidget(
+                      message: ChatMessage(
+                        id: userId,
+                        role: 'user',
+                        content: content,
+                        conversationId: 'conversation-sent-font-$markdown',
+                      ),
+                      showUserAvatar: false,
+                      showModelIcon: false,
+                    );
+                  },
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(sentStyle, isNotNull);
+        // 发送消息气泡正文最终生效的字体：渲染树里的 RenderParagraph 样式再叠一层
+        // DefaultTextStyle。普通文本是 Text.rich（RenderParagraph 就是 RichText 的），
+        // Markdown 路径由 markstream 的 NativeParagraphRun 直接持有 RenderParagraph（不在
+        // widget 树里），所以统一从 render object 树里找。
+        final bubble = find.byKey(
+          const ValueKey('user-message-text-bubble:$userId'),
+        );
+        final paragraphs = <RenderParagraph>[];
+        void collect(RenderObject ro) {
+          if (ro is RenderParagraph) paragraphs.add(ro);
+          ro.visitChildren(collect);
+        }
+
+        collect(tester.renderObject(bubble));
+        final paragraph = paragraphs.firstWhere(
+          (p) => p.text.toPlainText().contains(content),
+        );
+        final effective = DefaultTextStyle.of(
+          tester.element(bubble),
+        ).style.merge(paragraph.text.style);
+        expect(
+          effective.fontWeight,
+          FontWeight.w400,
+          reason: '发送消息气泡正文是常规字重（markdown=$markdown）',
+        );
+        expect(
+          effective.fontSize,
+          15.5,
+          reason: '发送消息气泡正文字号 15.5sp（markdown=$markdown）',
+        );
+        // 识别气泡正文（chat_input_bar.dart 里 _HoldToTalkPanelState 的 textStyle）直接调
+        // chatSentBubbleTextStyle(context)，所以这里相等就代表两边字重 / 字号一致。
+        expect(
+          sentStyle!.fontWeight,
+          effective.fontWeight,
+          reason: '识别气泡字重 = 发送消息气泡字重（markdown=$markdown）',
+        );
+        expect(
+          sentStyle!.fontSize,
+          effective.fontSize,
+          reason: '识别气泡字号 = 发送消息气泡字号（markdown=$markdown）',
+        );
+        if (!markdown) {
+          expect(effective.height, 1.4);
+          expect(sentStyle!.height, 1.4);
+        }
+      }
     },
   );
 }

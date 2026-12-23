@@ -1,3 +1,4 @@
+// AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-23. See MODIFICATIONS.md.
 import 'package:flutter/foundation.dart';
 
 import '../../models/model_spec.dart';
@@ -450,6 +451,8 @@ bool _isImagesApiId(String id) {
   return id.startsWith('gpt-image-') ||
       id.startsWith('chatgpt-image-') ||
       id.startsWith('agnes-image-') ||
+      // 0.2.14：Grok Imagine 生图（网关 sub2api 走 OpenAI 兼容的 /v1/images/generations）。
+      RegExp(r'^grok-imagine-image(?:[-_.]|$)').hasMatch(id) ||
       id == 'sensenova-u1-fast' ||
       id == 'dall-e-2' ||
       id == 'dall-e-3';

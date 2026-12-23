@@ -1,3 +1,4 @@
+// AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-23. See MODIFICATIONS.md.
 import 'dart:convert';
 import 'dart:io';
 
@@ -12,6 +13,7 @@ bool _isImagesApiId(String id) {
   return normalized.startsWith('gpt-image-') ||
       normalized.startsWith('chatgpt-image-') ||
       normalized.startsWith('agnes-image-') ||
+      RegExp(r'^grok-imagine-image(?:[-_.]|$)').hasMatch(normalized) ||
       normalized == 'sensenova-u1-fast' ||
       normalized == 'dall-e-2' ||
       normalized == 'dall-e-3';
@@ -138,6 +140,21 @@ void main() {
       ]) {
         final guess = ModelDefaultsGuesser.guess(id);
         expect(guess.type, ModelType.image, reason: id);
+      }
+    });
+
+    test('0.2.14 Grok Imagine 生图走 ModelType.image；视频仍是 chat', () {
+      for (final id in const [
+        'grok-imagine-image',
+        'grok-imagine-image-2.0',
+        'grok-imagine-image-quality',
+      ]) {
+        final guess = ModelDefaultsGuesser.guess(id);
+        expect(guess.type, ModelType.image, reason: id);
+        expect(guess.input, contains(Modality.image), reason: id);
+      }
+      for (final id in const ['grok-imagine-video', 'grok-imagine-video-1.5']) {
+        expect(ModelDefaultsGuesser.guess(id).type, ModelType.chat, reason: id);
       }
     });
 

@@ -501,14 +501,27 @@ class _AipModelPickerSheetState extends State<AipModelPickerSheet> {
     }
     if (groups.length == 1) return rows(shown);
 
-    final category = shown.first.category.id;
+    final category = shown.first.category;
+    // 0.2.14：分组按固定顺序排（Claude: Opus / Sonnet / Haiku / Fable / Mythos；
+    // GPT: GPT x → Codex → o 系列 → Image → 其他；Grok: 4 / Build / Composer），
+    // 同一档的再按模型出现的先后（稳定排序）。
+    final ordered = groups.entries.toList();
+    final seenAt = <String, int>{
+      for (var i = 0; i < ordered.length; i++) ordered[i].key: i,
+    };
+    ordered.sort((a, b) {
+      final ra = AipModelCategories.familyRank(category, a.key);
+      final rb = AipModelCategories.familyRank(category, b.key);
+      if (ra != rb) return ra.compareTo(rb);
+      return seenAt[a.key]!.compareTo(seenAt[b.key]!);
+    });
     final hasSelection = shown.any((e) => _isSelected(e, currentKey));
     final result = <Widget>[];
-    for (final group in groups.entries) {
-      final key = (category, group.key);
+    for (final group in ordered) {
+      final key = (category.id, group.key);
       final selected = group.value.any((e) => _isSelected(e, currentKey));
       final open = _expanded[key] ??=
-          selected || (!hasSelection && group.key == groups.keys.first);
+          selected || (!hasSelection && group.key == ordered.first.key);
       result.add(_familyHeader(key, group.value.length, selected, open));
       if (open) result.addAll(rows(group.value));
     }

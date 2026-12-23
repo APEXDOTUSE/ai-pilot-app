@@ -12,6 +12,7 @@ import 'package:Kelivo/aip/pages/aip_background_section.dart';
 import 'package:Kelivo/aip/pages/aip_claude_identity_section.dart';
 import 'package:Kelivo/aip/pages/aip_compare_layout_section.dart';
 import 'package:Kelivo/aip/pages/aip_group_section.dart';
+import 'package:Kelivo/aip/pages/aip_image_model_section.dart';
 import 'package:Kelivo/aip/pages/aip_pilot_settings_page.dart';
 import 'package:Kelivo/aip/pages/aip_pool_card.dart';
 import 'package:Kelivo/aip/pages/aip_voice_section.dart';
@@ -153,6 +154,22 @@ void main() {
     expect(find.text('语音输入'), findsOneWidget);
     expect(find.byType(AipVoiceSection), findsOneWidget);
     expect(find.text('连着蓝牙耳机时用耳机麦克风'), findsOneWidget);
+    // 0.2.14：生图模型（设置里可选用哪个生图模型）
+    await tester.scrollUntilVisible(
+      find.text('生图'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('生图'), findsOneWidget);
+    expect(find.byType(AipImageModelSection), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('生图模型'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('生图模型'), findsOneWidget);
     // 0.2.9：再往下是“对比回答”和“后台运行”
     await tester.scrollUntilVisible(
       find.text('对比回答'),

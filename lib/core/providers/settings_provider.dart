@@ -1,4 +1,4 @@
-// AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-22. See MODIFICATIONS.md.
+// AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-23. See MODIFICATIONS.md.
 import 'package:Kelivo/aip/aip_config.dart';
 import 'package:Kelivo/aip/aip_asr.dart';
 import 'package:Kelivo/aip/aip_background.dart';
@@ -795,6 +795,8 @@ class SettingsProvider extends ChangeNotifier {
     _aipCompareCostNoticeShown =
         prefs.getBool(_aipCompareCostNoticeKey) ?? false;
     _aipCompareHintSeen = prefs.getBool(_aipCompareHintKey) ?? false;
+    // AI Pilot（0.2.14）：生图模型偏好（空 = 默认，按 gpt-image-2.6-sunburst → gpt-image-2 回退）。
+    _aipImageModel = (prefs.getString(_aipImageModelKey) ?? '').trim();
     // AI Pilot（0.2.10）：思考卡片默认不显示（首次遇到思考内容时询问一次）；
     // 展开/折叠记忆默认折叠成一行（“思考了 N 秒 ▸”）。
     _aipShowThinking = prefs.getBool(_aipShowThinkingKey) ?? false;
@@ -4247,6 +4249,20 @@ class SettingsProvider extends ChangeNotifier {
     _aipCompareLayout = value;
     notifyListeners();
     await _preferences.setString(_aipCompareLayoutKey, value.name);
+  }
+
+  // AI Pilot（0.2.14）：聊天里 image_gen 用哪个生图模型。空串 = 没选（用默认偏好顺序）。
+  // 选的模型不在账号模型清单里时，AipImageGen 会自动回退到默认偏好，这里不做校验。
+  static const String _aipImageModelKey = 'aip_image_model_v1';
+  String _aipImageModel = '';
+  String get aipImageModel => _aipImageModel;
+
+  Future<void> setAipImageModel(String value) async {
+    final next = value.trim();
+    if (_aipImageModel == next) return;
+    _aipImageModel = next;
+    notifyListeners();
+    await _preferences.setString(_aipImageModelKey, next);
   }
 
   /// “每句会问两个模型，费用大约翻倍”的提醒弹过没有（只弹一次）。

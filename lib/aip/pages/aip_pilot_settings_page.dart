@@ -1,5 +1,6 @@
 // “Pilot 配置”二级页（0.2.8）：把属于本平台的配置集中在一起——
-// 账号卡片、分组（API 密钥登录时隐藏）、Claude Code 模拟开关、语音输入（蓝牙耳机麦克风开关）。
+// 账号卡片、分组（API 密钥登录时隐藏）、Claude Code 模拟开关、语音输入（蓝牙耳机麦克风开关）、
+// 生图模型（0.2.14）。
 // 各组件逻辑不变，只是从设置页一级列表挪到这里；一级列表只留入口。
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
@@ -16,6 +17,7 @@ import 'aip_background_section.dart';
 import 'aip_claude_identity_section.dart';
 import 'aip_compare_layout_section.dart';
 import 'aip_group_section.dart';
+import 'aip_image_model_section.dart';
 import 'aip_pool_card.dart';
 import 'aip_voice_section.dart';
 
@@ -92,6 +94,11 @@ class AipPilotSettingsPage extends StatelessWidget {
             header('语音输入'),
             const AipVoiceSection(),
           ],
+
+          // AI Pilot（0.2.14）：聊天里 image_gen 用哪个生图模型（GPT 或 Grok 的生图模型）
+          const SizedBox(height: 12),
+          header('生图'),
+          const AipImageModelSection(),
 
           // AI Pilot（0.2.9）：同时问两个模型时回答怎么排（从“偏好设置”挪来）
           const SizedBox(height: 12),

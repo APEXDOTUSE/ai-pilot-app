@@ -1,4 +1,6 @@
-// AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-22. See MODIFICATIONS.md.
+// AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-23. See MODIFICATIONS.md.
+import 'package:flutter/foundation.dart'
+    show defaultTargetPlatform, TargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -127,6 +129,25 @@ Color chatSurfacePlainTextColor(BuildContext context, {bool isUser = false}) {
     selection.style,
     selection.overrides,
   ).text;
+}
+
+/// 0.2.14：聊天里“自己发的消息”气泡正文的字体（字重 / 字号 / 行高 / 字距），和按住说话的
+/// 识别气泡正文同一份（用户反馈“为什么语音输入的字体那么粗”：之前识别气泡写死了 20sp w600，
+/// 而发送消息气泡是移动端 15.5sp、常规字重 w400）。字重 / 字距不另外写死，跟随主题
+/// bodyMedium（Material 3 默认 w400）；颜色是气泡文字色（默认 onSurface，实心 / 磨砂 /
+/// 自定义样式用各自解析出来的文字色）。
+TextStyle chatSentBubbleTextStyle(BuildContext context) {
+  final theme = Theme.of(context);
+  final isDesktop =
+      defaultTargetPlatform == TargetPlatform.macOS ||
+      defaultTargetPlatform == TargetPlatform.windows ||
+      defaultTargetPlatform == TargetPlatform.linux;
+  final baseUser = isDesktop ? 14.0 : 15.5;
+  return (theme.textTheme.bodyMedium ?? const TextStyle()).copyWith(
+    fontSize: baseUser,
+    height: 1.4,
+    color: chatSurfacePlainTextColor(context, isUser: true),
+  );
 }
 
 Widget buildSharedChatSurface(

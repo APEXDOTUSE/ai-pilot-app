@@ -213,6 +213,28 @@ void main() {
         'gpt-5.3-codex': 'GPT 5.3 Codex',
         'gpt-5-mini': 'GPT 5 mini',
         'gpt-4o': 'GPT 4o',
+        // 0.2.14：GPT 生图模型和 Mythos 的友好名称
+        'gpt-image-2': 'GPT Image 2',
+        'gpt-image-1': 'GPT Image 1',
+        'gpt-image-1-mini': 'GPT Image 1 mini',
+        'gpt-image-1.5': 'GPT Image 1.5',
+        'chatgpt-image-latest': 'ChatGPT Image latest',
+        'dall-e-3': 'DALL-E 3',
+        'claude-mythos-1': 'Claude Mythos 1',
+        'claude-mythos-1-0': 'Claude Mythos 1.0',
+        // 0.2.14：Grok 的生图 / 生视频模型
+        'grok-imagine-image': 'Grok Imagine Image',
+        'grok-imagine-image-2.0': 'Grok Imagine Image 2.0',
+        'grok-imagine-image-quality': 'Grok Imagine Image quality',
+        'xai/grok-imagine-image': 'Grok Imagine Image',
+        'grok-imagine-video': 'Grok Imagine Video',
+        'grok-imagine-video-1.5': 'Grok Imagine Video 1.5',
+        'claude-opus-5-6': 'Claude Opus 5.6',
+        // 平台返回别的写法（点号分隔版本 / 带日期 / 带服务商前缀）也能认
+        'claude-opus-5.6': 'Claude Opus 5.6',
+        'claude-opus-5-6-20260101': 'Claude Opus 5.6',
+        'anthropic/claude-opus-5-6': 'Claude Opus 5.6',
+        'openai/gpt-image-2': 'GPT Image 2',
         'o3': 'o3',
         'some-other-model': 'some-other-model',
       };

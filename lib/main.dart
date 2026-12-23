@@ -1,4 +1,4 @@
-// AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-22. See MODIFICATIONS.md.
+// AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-23. See MODIFICATIONS.md.
 import 'aip/aip_asr.dart';
 import 'aip/aip_bt_mic.dart';
 import 'aip/aip_claude_identity.dart';
@@ -982,6 +982,8 @@ class MyApp extends StatelessWidget {
                 aipDiag('main:settings-loaded');
                 await settings.ensureAipDefaultModels();
                 aipDiag('main:default-models-ensured');
+                // 0.2.14：回到前台（resumed）时也刷新模型清单（距上次 >5 分钟才刷）
+                AipProviderSync.installLifecycle(settings);
                 await AipProviderSync.refresh(settings);
               }),
             );
