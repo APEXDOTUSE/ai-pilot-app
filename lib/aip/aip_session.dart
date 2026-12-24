@@ -225,6 +225,10 @@ class AipSession extends ChangeNotifier {
   /// 续期失败、登录失效时平台给的原因（TOKEN_REVOKED 等）。非空表示要重新登录。
   String? _lostReason;
 
+  /// 0.2.15：登录失效的序号。每次失效、以及失效后又有请求失败都 +1；
+  /// 界面（登录失效提示）据此在用户点“稍后”之后的下一次失败再提示。只增不减。
+  int _lostSeq = 0;
+
   AipSessionData? get data => _data;
   AipLoginMode? get mode => _data?.mode;
   bool get keyMode => _data?.mode == AipLoginMode.key;
@@ -234,6 +238,9 @@ class AipSession extends ChangeNotifier {
   /// 登录失效（需要重新登录）。界面据此弹提示。
   bool get sessionLost => _lostReason != null;
   String get sessionLostText => expiredText(_lostReason ?? '');
+
+  /// 0.2.15：登录失效的序号（见 [_lostSeq]）。
+  int get sessionLostSeq => _lostSeq;
 
   bool get isLoggedIn {
     final d = _data;
@@ -351,13 +358,11 @@ class AipSession extends ChangeNotifier {
   }
 
   Future<void> _clearStore() async {
+    // 0.2.15：只删自己的会话键。以前用 clear() 清空整个安全存储，
+    // 会把别的功能存的内容（例如备份加密密码）一起删掉。
     try {
-      await _store.clear();
-    } catch (_) {
-      try {
-        await _store.delete(storageKey);
-      } catch (_) {}
-    }
+      await _store.delete(storageKey);
+    } catch (_) {}
   }
 
   Future<void> _save() async {
@@ -442,6 +447,11 @@ class AipSession extends ChangeNotifier {
     final d = _data;
     final rt = d?.refreshToken ?? '';
     if (d == null || rt.isEmpty) {
+      if (_lostReason != null) {
+        // 0.2.15：已经失效之后又有请求失败：换个新序号并通知界面（用户点过“稍后”也能再提示一次）
+        _lostSeq++;
+        notifyListeners();
+      }
       throw ApiError(
         expiredText(_lostReason ?? ''),
         status: 401,
@@ -464,6 +474,7 @@ class AipSession extends ChangeNotifier {
         d.refreshToken = '';
         _accessToken = '';
         _lostReason = reason;
+        _lostSeq++;
         AipErrorSink.report('NO_SESSION', 'login', http: e.status);
         await _save();
         notifyListeners();

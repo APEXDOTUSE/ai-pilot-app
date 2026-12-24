@@ -277,4 +277,40 @@ void main() {
     await tester.pump(const Duration(seconds: 6));
     await tester.pump(const Duration(seconds: 1));
   });
+
+  testWidgets('0.2.15 选择分组的清单还开着时设置页已经卸载：选定后不再更新界面、不抛异常', (tester) async {
+    await tester.runAsync(() => session.login(gw.email, gw.password));
+    AipSession.instance = session;
+    final show = ValueNotifier<bool>(true);
+    addTearDown(show.dispose);
+    final navKey = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(
+      ValueListenableBuilder<bool>(
+        valueListenable: show,
+        builder: (_, visible, _) => MaterialApp(
+          navigatorKey: navKey,
+          home: Scaffold(
+            body: visible
+                ? const SingleChildScrollView(child: AipGroupSection())
+                : const SizedBox.shrink(),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Claude-1'));
+    await tester.pumpAndSettle();
+    expect(find.text('选择 Claude 分组'), findsOneWidget);
+
+    // 分组块从页面上卸掉（清单还在导航器里）
+    show.value = false;
+    await tester.pump();
+    expect(find.byType(AipGroupSection), findsNothing);
+
+    // 在清单里选一个：清单关闭，之前 await 的代码继续往下走
+    await tester.tap(find.text('Claude-2'));
+    await tester.pumpAndSettle();
+    expect(find.text('选择 Claude 分组'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
 }

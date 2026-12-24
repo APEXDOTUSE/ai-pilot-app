@@ -57,7 +57,7 @@ abstract final class AipConfig {
   static const String asrUrl = 'wss://$gatewayHost/aip-asr/v1/stream';
 
   /// 仅自检包（编译时带 AIP_SELFTEST=true）生效：联调时把语音输入改接到局域网里的 mock，
-  /// 例如 --dart-define=AIP_ASR_URL=ws://192.168.1.100:8797/aip-asr/v1/stream，
+  /// 例如 --dart-define=AIP_ASR_URL=ws://127.0.0.1:8797/aip-asr/v1/stream，
   /// 并用 mock 认的假凭证（--dart-define=AIP_ASR_TOKEN=sk-aaaa…）。正式包里这两项永远是空的。
   static const String debugAsrUrl = String.fromEnvironment('AIP_ASR_URL');
   static const String debugAsrCredential = String.fromEnvironment(

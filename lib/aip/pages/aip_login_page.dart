@@ -237,6 +237,8 @@ class _AipLoginPageState extends State<AipLoginPage> {
 
   Future<void> _paste(TextEditingController c) async {
     final data = await Clipboard.getData(Clipboard.kTextPlain);
+    // 0.2.15：读剪贴板期间页面可能已经关闭，先查 mounted 再 setState
+    if (!mounted) return;
     final t = data?.text?.trim() ?? '';
     if (t.isNotEmpty) setState(() => c.text = t);
   }

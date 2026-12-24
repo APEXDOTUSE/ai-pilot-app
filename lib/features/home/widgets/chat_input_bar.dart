@@ -1,4 +1,4 @@
-// AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-23. See MODIFICATIONS.md.
+// AI Pilot: this file was modified from Kelivo (AGPL-3.0, https://github.com/Chevey339/kelivo) between 2026-11-25 and 2026-12-24. See MODIFICATIONS.md.
 import '../../../shared/utils/attachment_read_labels.dart';
 import '../../../core/models/image_edit_document.dart';
 import '../../chat/pages/image_viewer_page.dart';
@@ -3331,10 +3331,19 @@ class _ChatInputBarState extends State<ChatInputBar>
       if (early != null) unawaited(early.discard());
       return;
     }
-    if (early != null && !await early.ready) {
-      // 麦克风没开起来（被别的 App / 通话占用）：不用它，按平常的办法重新开
-      unawaited(early.discard());
-      early = null;
+    if (early != null) {
+      final ready = await early.ready;
+      // 0.2.15：等麦克风开好（或等提前录的那段）的时候页面可能已经卸载：
+      // 先查 mounted 再丢音频，不去碰已经失效的 context。
+      if (!mounted) {
+        if (ready) unawaited(early.discard());
+        return;
+      }
+      if (!ready) {
+        // 麦克风没开起来（被别的 App / 通话占用）：不用它，按平常的办法重新开
+        unawaited(early.discard());
+        early = null;
+      }
     }
     var handedOff = false;
     try {
@@ -3353,6 +3362,9 @@ class _ChatInputBarState extends State<ChatInputBar>
     AsrPrecapture? early,
     required void Function() onHandOff,
   }) async {
+    // 0.2.15：调用方 await 之后页面可能已经卸载，先查 mounted 再读 context
+    //（提前录的那段由调用方的 finally 丢掉）
+    if (!mounted) return;
     final asr = widget.asrProvider;
     final settings = context.read<SettingsProvider>();
     final selected = settings.selectedAsrService;

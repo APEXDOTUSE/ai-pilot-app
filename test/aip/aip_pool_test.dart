@@ -283,6 +283,99 @@ void main() {
       expect(ra.error, 'network');
       expect(rb.error, 'network');
     });
+
+    test('0.2.15 force：30 秒内也真的再取一次；之后照样按 30 秒节流', () async {
+      final reqs = <http.BaseRequest>[];
+      final c = client((req) async {
+        reqs.add(req);
+        return http.Response(jsonEncode(body()), 200);
+      });
+      await c.get();
+      expect(reqs, hasLength(1));
+      now = now.add(const Duration(seconds: 5));
+      await c.get();
+      expect(reqs, hasLength(1), reason: '普通调用 30 秒内不发');
+      final r = await c.get(force: true);
+      expect(reqs, hasLength(2), reason: '刷新按钮 force 跳过 30 秒节流');
+      expect(r.ok, isTrue);
+      expect(r.error, isEmpty);
+      now = now.add(const Duration(seconds: 5));
+      await c.get();
+      expect(reqs, hasLength(2), reason: 'force 之后重新计 30 秒');
+    });
+
+    test('0.2.15 force：失败退避和 429 封锁期内也能立刻再取；成功后恢复', () async {
+      final reqs = <http.BaseRequest>[];
+      var n = 0;
+      final c = client((req) async {
+        reqs.add(req);
+        n++;
+        if (n == 1) return http.Response('oops', 500);
+        if (n == 2) {
+          return http.Response('slow down', 429, headers: {'retry-after': '120'});
+        }
+        return http.Response(jsonEncode(body()), 200);
+      });
+      await c.get();
+      expect(reqs, hasLength(1));
+      now = now.add(const Duration(seconds: 10));
+      await c.get();
+      expect(reqs, hasLength(1), reason: '退避期内普通调用不发');
+      await c.get(force: true);
+      expect(reqs, hasLength(2), reason: 'force 跳过失败退避');
+      expect(c.result.error, 'http 429');
+      expect(c.result.nextTry, now.add(const Duration(seconds: 120)));
+      now = now.add(const Duration(seconds: 10));
+      final r = await c.get(force: true);
+      expect(reqs, hasLength(3), reason: 'force 跳过 429 封锁');
+      expect(r.ok, isTrue);
+      expect(r.error, isEmpty);
+      expect(r.nextTry, now.add(const Duration(seconds: 30)), reason: '成功后封锁解除');
+      now = now.add(const Duration(seconds: 5));
+      await c.get();
+      expect(reqs, hasLength(3));
+    });
+
+    test('0.2.15 force：无接口 6 小时窗口内也能立刻再取，取到后恢复正常', () async {
+      final reqs = <http.BaseRequest>[];
+      var n = 0;
+      final c = client((req) async {
+        reqs.add(req);
+        n++;
+        return n == 1
+            ? http.Response('no', 404)
+            : http.Response(jsonEncode(body()), 200);
+      });
+      final r1 = await c.get();
+      expect(r1.ok, isFalse);
+      expect(r1.nextTry, now.add(const Duration(hours: 6)));
+      now = now.add(const Duration(hours: 1));
+      await c.get();
+      expect(reqs, hasLength(1), reason: '6 小时内普通调用不发');
+      final r2 = await c.get(force: true);
+      expect(reqs, hasLength(2), reason: 'force 跳过 6 小时停用窗口');
+      expect(r2.ok, isTrue);
+      expect(r2.error, isEmpty);
+      expect(r2.nextTry, now.add(const Duration(seconds: 30)));
+    });
+
+    test('0.2.15 force：同时调用仍然只发一个请求', () async {
+      final gate = Completer<void>();
+      var calls = 0;
+      final c = client((req) async {
+        calls++;
+        await gate.future;
+        return http.Response(jsonEncode(body()), 200);
+      });
+      final a = c.get(force: true);
+      final b = c.get(force: true);
+      gate.complete();
+      final ra = await a;
+      final rb = await b;
+      expect(calls, 1);
+      expect(ra.ok, isTrue);
+      expect(rb.ok, isTrue);
+    });
   });
 
   group('卡片', () {
@@ -352,6 +445,24 @@ void main() {
       await pumpCard(tester, c);
       await tester.pump(const Duration(milliseconds: 100));
       expect(find.byKey(const ValueKey('aip-pool-card')), findsNothing);
+    });
+
+    testWidgets('0.2.15 号池卡片刷新按钮：30 秒内点也能立刻再取一次', (tester) async {
+      var calls = 0;
+      final c = AipPoolClient(
+        client: MockClient((_) async {
+          calls++;
+          return http.Response(jsonEncode(body()), 200);
+        }),
+        origin: 'https://pool.test',
+        version: '0.2.15',
+      );
+      await pumpCard(tester, c);
+      expect(calls, 1);
+      await tester.tap(find.byKey(const ValueKey('aip-pool-refresh')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(calls, 2, reason: '刷新按钮走 force，不受 30 秒节流限制');
     });
 
     testWidgets('失败且没有旧数据：卡片收起来', (tester) async {

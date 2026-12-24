@@ -1,4 +1,4 @@
-// AI Pilot（0.2.9）：号池额度。GET /aip-report/pool，和桌面版 1.7.2（keystone/src/main/pool.js）同一套接口和规则：
+// AI Pilot（0.2.9）：号池额度。GET /aip-report/pool，和桌面版 1.7.2 同一套接口和规则：
 //   - 不需要登录，不带设备编号、不带密钥；回应带 ETag，下次带 If-None-Match，没变化回 304；
 //   - 两次请求至少隔 30 秒；失败后 60 → 120 → 240……秒退避，最长 30 分钟；429 按 Retry-After（60–3600 秒）等；
 //   - 连续 3 次不是合规 JSON、或 401/403/404/405/410/501：6 小时内不再请求；
@@ -237,6 +237,8 @@ class AipPoolClient {
     _fails = 0;
     _retryAt = null;
     _bad = 0;
+    // 0.2.15：刷新按钮（force）在 429 封锁 / 无接口窗口里也取到了，封锁随之解除
+    _blockedUntil = null;
   }
 
   void _giveUp(String why) {
@@ -304,6 +306,7 @@ class AipPoolClient {
   }
 
   /// 取号池额度。同一时间只发一个请求；离上次请求不到 30 秒、失败后的退避期内、被限流时直接给缓存。
+  /// 0.2.15：[force] 为真（卡片上的刷新按钮）时跳过那几道时间检查，立刻去取；同一时间仍然只发一个请求。
   /// 永远不抛错：失败时 [AipPoolResult.ok] 取决于有没有上一次的数据。
   Future<AipPoolResult> get({bool force = false}) async {
     final t = _now();
@@ -311,14 +314,16 @@ class AipPoolClient {
       await _inflight;
       return result;
     }
-    if ((_blockedUntil != null && _blockedUntil!.isAfter(t)) ||
-        (_retryAt != null && _retryAt!.isAfter(t))) {
-      return result;
-    }
-    if (_tryAt != null &&
-        !t.isBefore(_tryAt!) &&
-        t.difference(_tryAt!) < minGap) {
-      return result;
+    if (!force) {
+      if ((_blockedUntil != null && _blockedUntil!.isAfter(t)) ||
+          (_retryAt != null && _retryAt!.isAfter(t))) {
+        return result;
+      }
+      if (_tryAt != null &&
+          !t.isBefore(_tryAt!) &&
+          t.difference(_tryAt!) < minGap) {
+        return result;
+      }
     }
     final f = _fetchOnce().catchError((Object _) => _failed('error'));
     late final Future<void> running;

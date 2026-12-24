@@ -1,4 +1,4 @@
-// 网关（sub2api）接口。逻辑照桌面端 keystone/src/main/api.js：
+// 网关（sub2api）接口：
 // 账号密码登录（含两步验证）、令牌续期、密钥和分组、余额用量，
 // 以及只凭 API 密钥能做的两件事（查模型清单、查用量）。
 //
@@ -190,8 +190,6 @@ class GatewayApi {
   final http.Client _client;
   final String origin;
   final Duration timeout;
-
-  void close() => _client.close();
 
   // ---- 账号接口（/api/v1/...）----
 

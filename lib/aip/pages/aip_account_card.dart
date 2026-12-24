@@ -221,7 +221,11 @@ class AipSessionWatcher extends StatefulWidget {
 }
 
 class _AipSessionWatcherState extends State<AipSessionWatcher> {
-  bool _shown = false;
+  /// 已经为哪个序号弹过提示了。0.2.15：不随“稍后”复位——同一批失败只弹一次，
+  /// 之后又有请求失败（序号变了）才会再弹。
+  int _shownSeq = 0;
+  bool _dialogOpen = false;
+  int _dialogToken = 0;
 
   @override
   void initState() {
@@ -238,10 +242,21 @@ class _AipSessionWatcherState extends State<AipSessionWatcher> {
 
   void _onChanged() {
     final session = AipSession.instance;
-    if (!session.sessionLost || _shown) return;
+    if (!session.sessionLost ||
+        _dialogOpen ||
+        _shownSeq == session.sessionLostSeq) {
+      return;
+    }
     final ctx = widget.navigatorKey.currentState?.overlay?.context;
     if (ctx == null) return;
-    _shown = true;
+    _shownSeq = session.sessionLostSeq;
+    _dialogOpen = true;
+    final token = ++_dialogToken;
+    // 只有当前这个弹窗才能把 _dialogOpen 放回 false（旧弹窗收尾时不会误清新弹窗的状态）
+    void closed() {
+      if (token == _dialogToken && _dialogOpen) _dialogOpen = false;
+    }
+
     unawaited(
       showDialog<void>(
         context: ctx,
@@ -251,11 +266,16 @@ class _AipSessionWatcherState extends State<AipSessionWatcher> {
           content: Text(session.sessionLostText),
           actions: [
             TextButton(
-              onPressed: () => Navigator.of(dctx).pop(),
+              onPressed: () {
+                // 0.2.15：点“稍后”立刻允许之后新的失败再提示（不等弹窗收尾动画）
+                closed();
+                Navigator.of(dctx).pop();
+              },
               child: const Text('稍后'),
             ),
             TextButton(
               onPressed: () {
+                closed();
                 Navigator.of(dctx).pop();
                 aipLogoutAndRestart();
               },
@@ -263,7 +283,7 @@ class _AipSessionWatcherState extends State<AipSessionWatcher> {
             ),
           ],
         ),
-      ),
+      ).whenComplete(closed),
     );
   }
 

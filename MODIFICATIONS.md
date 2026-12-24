@@ -8,8 +8,8 @@ This repository contains the source of the **AI Pilot Android app**, a modified 
 this file states which files were modified and when.
 
 - 上游基线 / Upstream base: Kelivo commit `fe41aaf5fd54e17a6c1727ba65f3dbeb803daac2` (2026-11-22, after v1.3.7+89)
-- 修改时间 / Modification period: 2026-11-25 – 2026-12-23
-- 对应版本 / Corresponds to: AI Pilot Android 0.2.14 (pubspec `0.2.14+28`, versionCode 2028)
+- 修改时间 / Modification period: 2026-11-25 – 2026-12-24
+- 对应版本 / Corresponds to: AI Pilot Android 0.2.15 (pubspec `0.2.15+29`, versionCode 2029)
 - 修改方 / Modified by: AI Pilot (claude-gpt.cc)
 
 被修改的上游源码文件，第一行（XML 文件在声明之后）都加了一行注释说明“此文件由 Kelivo 修改而来”；
@@ -35,6 +35,7 @@ the lists below are authoritative.
 - 0.2.12：按住说话浮层按设计评审重做（识别气泡与聊天里自己发送的消息气泡同色，底部两枚弧形胶囊“取消 / 编辑”和白色大圆，取消时文字碎裂消散，实时文字逐字平滑出现）；修复键盘收不回去、松手后后半句丢失、弱网下识别出错；松手后继续采集并发送剩余音频；手机横屏压缩标题栏和输入栏；新增 Grok 第三个服务商（账号模式 / 密钥模式、模型列表与设置、模型面板和对比回答）。
 - 0.2.13：修复连续按住说话时，第二次按住会先闪出上一次识别结果的问题（新一次识别会话开始前浮层显示空态“说话中…”）；修复上一次收尾动画还没结束又按住时，旧浮层和旧定时器干扰新浮层的问题。
 - 0.2.14：按住说话的识别气泡字体与发送消息气泡一致（不再又大又粗）；会话标题栏的模型标签整行可点，模型分组新增 Mythos / Image / Grok Imagine（Image、Video）等，顺序更清楚，回到前台时自动刷新模型列表；标题栏更紧凑，去掉点击时的方形高亮，改为贴字的圆角胶囊反馈；生图模型可在设置 → Pilot 配置里选择（默认偏好与桌面版一致），并接入 Grok 生图模型；`vendor/` 前缀、点号版本和日期后缀的模型名也能正确归类和显示。
+- 0.2.15：修复号池额度卡片的刷新按钮在等待时间（30 秒节流 / 失败退避 / 限流 / 无接口窗口）内点按无效的问题；清理登录状态时只删自己的会话，不再影响备份加密密码等其他安全存储内容；登录失效提示点“稍后”后，后续再次失效还会再提示；对比回答里把模型全部去掉时回到原来的模型并照常生效；几处页面关闭后才完成的异步操作不再更新界面；退出更新模块时停掉下载并释放连接；去掉未使用的依赖 `reorderable_grid_view` 和未用的代码。
 - 去掉对上游作者和第三方服务器的连接（更新检查、内置服务商、内置搜索、模型资料联网更新、在线字体等），去掉 `mobile_scanner` 依赖。
 - 用 `AipFeatures` 开关收起工作区、MCP、工具、技能、搜索、备份、记忆等功能（代码保留）。
 - 更换应用名、包名（`cc.claudegpt.aipilot`，Kotlin/Java 源码目录随之从 `com/psyche/kelivo` 移到 `cc/claudegpt/aipilot`）、图标、启动画面和安卓权限清单。
@@ -55,6 +56,7 @@ hold-to-talk input, a quick layout toggle for answer comparison, and lets Claude
 0.2.12 redesigns the hold-to-talk overlay after a design review (the recognized-text bubble uses the same colors as the user's own chat bubbles, two arc-shaped "Cancel / Edit" pills and a white circle at the bottom, text shatters when cancelled, live text appears smoothly glyph by glyph); fixes the keyboard not closing, the second half of a phrase being lost on release, and recognition errors on slow networks; keeps capturing and sends the remaining audio after release; compacts the title bar and input bar in phone landscape; and adds Grok as a third provider (account and API-key modes, model list and settings, model panel and answer comparison);
 0.2.13 fixes the hold-to-talk overlay briefly showing the previous recognition result when holding again for a second recording (the overlay shows an empty "listening" state until the new session starts), and fixes a previous closing animation and its timer interfering with a new hold;
 0.2.14 matches the hold-to-talk bubble text font to the sent chat bubble; makes the whole model label row in the title bar tappable, adds Mythos / Image / Grok Imagine (Image, Video) model families with a clearer order, and refreshes the model list when the app returns to the foreground; compacts the title bar and replaces the square tap highlight with a rounded pill feedback; adds an image-generation model preference in Pilot settings (default the same as the desktop app) and supports the Grok image models;
+0.2.15 fixes the pool quota card's refresh button doing nothing during the wait periods (30 s throttle, failure backoff, rate limit, no-API window); clearing the login state now deletes only its own session and no longer affects other secure-storage entries such as the backup encryption password; after tapping "Later" on the session-expired prompt, a later failure prompts again; removing every model in answer comparison falls back to the original model and is applied; several async completions after a page is closed no longer update the UI; disposing the updater cancels downloads and closes its connections; removes the unused `reorderable_grid_view` dependency and dead code;
 removes connections to upstream and third-party servers; hides several features behind `AipFeatures`; renames the app, package and
 icons; disables the LICM compiler pass to work around a Dart AOT crash.
 
@@ -69,7 +71,7 @@ icons; disables the LICM compiler pass to work around a Dart AOT crash.
 Internal notes and design documents, upstream `.github/` and an upstream build report are not
 included; none of them is needed to build the app.
 
-## 新增文件 / Added files (130)
+## 新增文件 / Added files (131)
 
 - `android/app/src/main/kotlin/cc/claudegpt/aipilot/AipUpdateInstaller.kt`
 - `android/app/src/main/kotlin/cc/claudegpt/aipilot/KelivoApplication.kt`
@@ -180,6 +182,7 @@ included; none of them is needed to build the app.
 - `test/aip/aip_provider_lock_test.dart`
 - `test/aip/aip_reasoning_default_test.dart`
 - `test/aip/aip_session_test.dart`
+- `test/aip/aip_session_watcher_test.dart`
 - `test/aip/aip_stall_test.dart`
 - `test/aip/aip_streaming_test.dart`
 - `test/aip/aip_telemetry_live_test.dart`

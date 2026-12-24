@@ -299,6 +299,46 @@ void main() {
       // 这一次运行里密钥还在，正在进行的聊天不会突然中断
       expect(s.keyFor(AipApp.claude), claudeKey);
     });
+
+    test('0.2.15 登录失效后每次请求失败都换一个新序号（界面据此再次提示）；重新登录后不再算失效', () async {
+      final s = newSession();
+      await s.login(gw.email, gw.password);
+      expect(s.sessionLostSeq, 0);
+
+      gw.validAccess.clear();
+      gw.refreshRejectReason = 'TOKEN_REVOKED';
+      await expectLater(
+        s.call('GET', '/user/profile'),
+        throwsA(isA<ApiError>().having((e) => e.code, 'code', 'NO_SESSION')),
+      );
+      expect(s.sessionLost, isTrue);
+      expect(s.sessionLostSeq, 1);
+
+      // 用户点了“稍后”之后又失败一次：序号增加，并通知界面（可以再提示一次）
+      var notified = 0;
+      s.addListener(() => notified++);
+      await expectLater(
+        s.call('GET', '/user/profile'),
+        throwsA(isA<ApiError>().having((e) => e.code, 'code', 'NO_SESSION')),
+      );
+      expect(s.sessionLostSeq, 2);
+      expect(notified, greaterThan(0));
+
+      // 重新登录成功：不再算失效；序号只增不减（下次登录失效还会是新的序号）
+      gw.refreshRejectReason = null;
+      await s.login(gw.email, gw.password);
+      expect(s.sessionLost, isFalse);
+      expect(s.sessionLostSeq, greaterThanOrEqualTo(2));
+
+      gw.validAccess.clear();
+      gw.refreshRejectReason = 'TOKEN_REVOKED';
+      await expectLater(
+        s.call('GET', '/user/profile'),
+        throwsA(isA<ApiError>()),
+      );
+      expect(s.sessionLost, isTrue);
+      expect(s.sessionLostSeq, greaterThan(2));
+    });
   });
 
   group('启动后核对专用密钥', () {
@@ -503,17 +543,20 @@ void main() {
       expect(s.isLoggedIn, isFalse);
     });
 
-    test('内容损坏：清空，回登录页，不带着坏状态继续', () async {
+    test('0.2.15 内容损坏：只清掉自己的会话，其他安全存储键（如备份加密密码）保留', () async {
       store.values[AipSession.storageKey] = '{"mode":"account","refresh":';
+      store.values['kelivo.backup.encryption_password'] = 'backup-secret';
       store.values['other'] = 'x';
       final s = newSession();
       expect(await s.load(), isTrue);
       expect(s.isLoggedIn, isFalse);
       expect(s.data, isNull);
-      expect(store.values, isEmpty);
+      expect(store.values.containsKey(AipSession.storageKey), isFalse);
+      expect(store.values['kelivo.backup.encryption_password'], 'backup-secret');
+      expect(store.values['other'], 'x');
     });
 
-    test('读取时抛异常（密钥库失效）：清空，回登录页', () async {
+    test('读取时抛异常（密钥库失效）：只删自己的会话键，回登录页', () async {
       final broken = _ThrowingStore();
       final s = AipSession(
         store: broken,
@@ -521,7 +564,8 @@ void main() {
       );
       expect(await s.load(), isTrue);
       expect(s.isLoggedIn, isFalse);
-      expect(broken.cleared, isTrue);
+      expect(broken.deleted, [AipSession.storageKey]);
+      expect(broken.cleared, isFalse);
     });
 
     test('正常保存的会话照常读出', () async {
@@ -871,6 +915,7 @@ void main() {
 
 class _ThrowingStore implements AipSecureStore {
   bool cleared = false;
+  final List<String> deleted = <String>[];
 
   @override
   Future<String?> read(String key) async => throw StateError('keystore');
@@ -879,7 +924,7 @@ class _ThrowingStore implements AipSecureStore {
   Future<void> write(String key, String value) async {}
 
   @override
-  Future<void> delete(String key) async {}
+  Future<void> delete(String key) async => deleted.add(key);
 
   @override
   Future<void> clear() async => cleared = true;

@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:Kelivo/aip/aip_secure_store.dart';
 import 'package:Kelivo/aip/aip_session.dart';
 import 'package:Kelivo/aip/gateway_api.dart';
 import 'package:Kelivo/aip/pages/aip_login_page.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'fake_gateway.dart';
@@ -235,5 +238,28 @@ void main() {
     await tester.tap(find.text('API 密钥'));
     await tester.pumpAndSettle();
     expect(find.textContaining('Kelivo'), findsNothing);
+  });
+
+  testWidgets('0.2.15 粘贴密钥时页面已关闭：不更新界面、不抛异常', (tester) async {
+    final pending = Completer<Object?>();
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.getData') return pending.future;
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+    await pumpLogin(tester);
+    await tester.tap(find.text('API 密钥'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('粘贴').first);
+    await tester.pump();
+
+    // 剪贴板结果还没回来，页面先关了
+    await tester.pumpWidget(const SizedBox());
+    pending.complete({'text': 'sk-claude-0123456789abcdef'});
+    await tester.pump();
+    expect(tester.takeException(), isNull);
   });
 }

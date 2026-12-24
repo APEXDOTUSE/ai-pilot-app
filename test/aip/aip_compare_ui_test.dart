@@ -1004,7 +1004,11 @@ void main() {
         Future<void> Function() open,
       })
     >
-    pumpPicker(WidgetTester tester, {AipModelRef? partner}) async {
+    pumpPicker(
+      WidgetTester tester, {
+      AipModelRef? partner,
+      Future<void> Function(AipModelRef, AipModelRef?)? onApply,
+    }) async {
       if (shotDir != null) await tester.runAsync(_loadFonts);
       tester.view.physicalSize = const Size(1080, 2340);
       tester.view.devicePixelRatio = 3;
@@ -1041,8 +1045,10 @@ void main() {
                         initialModelId: 'claude-opus-5-5',
                         aipCompare: AipPickerCompare(
                           partner: partner,
-                          onApply: (primary, second) async =>
-                              applied.add((primary, second)),
+                          onApply: (primary, second) async {
+                            applied.add((primary, second));
+                            await onApply?.call(primary, second);
+                          },
                         ),
                       ),
                       child: const Text('选择模型'),
@@ -1149,13 +1155,25 @@ void main() {
     testWidgets('先移除主模型再移除第二个，可从空选择重新选', (tester) async {
       final p = await pumpPicker(tester, partner: _gpt);
       await p.open();
-      for (final id in ['Claude::claude-opus-5-5', 'GPT::gpt-6.1-sol']) {
-        final chip = find.byKey(ValueKey('aip-compare-picked-$id'));
-        await tester.tap(chip);
-        await settle(tester);
-        expect(chip, findsNothing);
-      }
+      await tester.tap(
+        find.byKey(const ValueKey('aip-compare-picked-Claude::claude-opus-5-5')),
+      );
+      await settle(tester);
+      expect(
+        find.byKey(const ValueKey('aip-compare-picked-Claude::claude-opus-5-5')),
+        findsNothing,
+      );
       expect(p.applied.last, (_gpt, null));
+      await tester.tap(
+        find.byKey(const ValueKey('aip-compare-picked-GPT::gpt-6.1-sol')),
+      );
+      await settle(tester);
+      expect(
+        find.byKey(const ValueKey('aip-compare-picked-GPT::gpt-6.1-sol')),
+        findsNothing,
+      );
+      // 0.2.15：一个都不剩时也会通知——回到打开面板时的主模型（只问一个）
+      expect(p.applied.last, (_opus, null));
       await tester.ensureVisible(row('Claude::claude-sonnet-5-5'));
       await tester.pump();
       await tester.tap(row('Claude::claude-sonnet-5-5'));
@@ -1163,6 +1181,68 @@ void main() {
       expect(p.applied.last, (_sonnet, null));
       await tester.tap(find.byKey(const ValueKey('aip-compare-done')));
       await settle(tester);
+    });
+
+    testWidgets('0.2.15 对比开着时把模型全部去掉：回到打开面板时的模型并照常通知 onApply', (
+      tester,
+    ) async {
+      final p = await pumpPicker(tester, partner: _gpt);
+      await p.open();
+      // 先去掉主模型 Opus（只剩 GPT，成为主模型），再去掉 GPT（一个都不剩）
+      await tester.tap(
+        find.byKey(const ValueKey('aip-compare-picked-Claude::claude-opus-5-5')),
+      );
+      await settle(tester);
+      expect(p.applied.last, (_gpt, null));
+      await tester.tap(
+        find.byKey(const ValueKey('aip-compare-picked-GPT::gpt-6.1-sol')),
+      );
+      await settle(tester);
+      // 空选择也要通知：回到打开面板时的主模型，只问一个
+      expect(p.applied.last, (_opus, null));
+      // 面板还开着，可以重新选（不会把对话留在已去掉的模型上）
+      expect(
+        find.byKey(const ValueKey('aip-model-picker-scroll')),
+        findsOneWidget,
+      );
+      await tester.ensureVisible(row('Claude::claude-sonnet-5-5'));
+      await tester.pump();
+      await tester.tap(row('Claude::claude-sonnet-5-5'));
+      await settle(tester);
+      expect(p.applied.last, (_sonnet, null));
+      await tester.tap(find.byKey(const ValueKey('aip-compare-done')));
+      await settle(tester);
+      expect(
+        find.byKey(const ValueKey('aip-model-picker-scroll')),
+        findsNothing,
+      );
+    });
+
+    testWidgets('0.2.15 onApply 报错不影响面板操作（不抛未处理异常）', (tester) async {
+      final p = await pumpPicker(
+        tester,
+        partner: _gpt,
+        onApply: (_, _) async => throw StateError('apply failed'),
+      );
+      await p.open();
+      await tester.ensureVisible(row('Claude::claude-sonnet-5-5'));
+      await tester.pump();
+      await tester.tap(row('Claude::claude-sonnet-5-5'));
+      await settle(tester);
+      expect(tester.takeException(), isNull);
+      // 面板还在，选择已经变了
+      expect(
+        find.byKey(const ValueKey('aip-model-picker-scroll')),
+        findsOneWidget,
+      );
+      expect(p.applied, isNotEmpty);
+      await tester.tap(find.byKey(const ValueKey('aip-compare-done')));
+      await settle(tester);
+      expect(
+        find.byKey(const ValueKey('aip-model-picker-scroll')),
+        findsNothing,
+      );
+      expect(tester.takeException(), isNull);
     });
 
     testWidgets('开着时点型号是勾选：已满两个时点第三个＝换掉“对比的那个”，主模型不变；“完成”收起面板', (

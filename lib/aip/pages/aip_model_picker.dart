@@ -111,13 +111,17 @@ class _AipModelPickerSheetState extends State<AipModelPickerSheet> {
   late bool _compareOn = widget.compare?.partner != null;
   late List<AipModelRef> _picked;
 
+  /// 0.2.15：打开面板时的主模型。对比开着、把模型全部去掉时回退到它。
+  AipModelRef? _openedRef;
+
   @override
   void initState() {
     super.initState();
     final partner = widget.compare?.partner;
-    final current = partner == null
+    final current = widget.compare == null
         ? null
         : _refOf(_currentKey(context.read<SettingsProvider>()));
+    _openedRef = current;
     _picked = [
       ?current,
       if (partner != null && !AipCompare.same(partner, current)) partner,
@@ -150,12 +154,18 @@ class _AipModelPickerSheetState extends State<AipModelPickerSheet> {
 
   Future<void> _applyCompare() async {
     final compare = widget.compare;
-    if (compare == null || _picked.isEmpty) return;
-    _primaryOverride = _keyOf(_picked.first);
-    await compare.onApply(
-      _picked.first,
-      _compareOn && _picked.length > 1 ? _picked[1] : null,
-    );
+    if (compare == null) return;
+    // 0.2.15：模型被全部去掉时 `_picked` 是空的：回到打开面板时的主模型（只问一个），
+    // 不再直接 return——不然对话会一直停在已经被去掉的那个模型上。
+    final primary = _picked.isNotEmpty ? _picked.first : _openedRef;
+    if (primary == null) return;
+    _primaryOverride = _keyOf(primary);
+    final second = _compareOn && _picked.length > 1 ? _picked[1] : null;
+    try {
+      await compare.onApply(primary, second);
+    } catch (_) {
+      // 0.2.15：应用失败（网络、数据库等）不打断面板操作，也不留未处理的异常
+    }
   }
 
   Future<void> _toggleCompare(bool on) async {
@@ -276,8 +286,12 @@ class _AipModelPickerSheetState extends State<AipModelPickerSheet> {
     );
   }
 
-  void _selectCategory(List<AipModelCategory> categories, String id) {
-    final from = categories.indexWhere((c) => c.id == _categoryId);
+  void _selectCategory(
+    List<AipModelCategory> categories,
+    String id,
+    String? fromId,
+  ) {
+    final from = categories.indexWhere((c) => c.id == fromId);
     final to = categories.indexWhere((c) => c.id == id);
     if (to < 0 || from == to) return;
     Haptics.soft();
@@ -298,14 +312,12 @@ class _AipModelPickerSheetState extends State<AipModelPickerSheet> {
     final categories = AipModelCategories.present([
       for (final e in entries) (providerKey: e.providerKey, modelId: e.id),
     ]);
-    // 默认停在当前模型所在的分类
-    var categoryId = _categoryId;
-    if (categoryId == null || !categories.any((c) => c.id == categoryId)) {
-      categoryId =
-          byKey[currentKey]?.category.id ??
-          (categories.isEmpty ? null : categories.first.id);
-      _categoryId = categoryId;
-    }
+    // 默认停在当前模型所在的分类（0.2.15：只在 setState 里记用户选过的分类，build 里不再改状态）
+    final categoryId =
+        _categoryId != null && categories.any((c) => c.id == _categoryId)
+        ? _categoryId!
+        : byKey[currentKey]?.category.id ??
+              (categories.isEmpty ? null : categories.first.id);
     final query = _search.text.trim().toLowerCase();
     final quick = widget.limitProviderKey == null
         ? [
@@ -380,7 +392,8 @@ class _AipModelPickerSheetState extends State<AipModelPickerSheet> {
                     for (final c in categories)
                       c.id: entries.where((e) => e.category.id == c.id).length,
                   },
-                  onSelect: (id) => _selectCategory(categories, id),
+                  onSelect: (id) =>
+                      _selectCategory(categories, id, categoryId),
                 ),
               ),
             ),
@@ -462,11 +475,15 @@ class _AipModelPickerSheetState extends State<AipModelPickerSheet> {
                           final v = d.primaryVelocity ?? 0;
                           if (v.abs() < 250) return;
                           final i = categories.indexWhere(
-                            (c) => c.id == _categoryId,
+                            (c) => c.id == categoryId,
                           );
                           final j = v < 0 ? i + 1 : i - 1;
                           if (j < 0 || j >= categories.length) return;
-                          _selectCategory(categories, categories[j].id);
+                          _selectCategory(
+                            categories,
+                            categories[j].id,
+                            categoryId,
+                          );
                         },
                   child: CustomScrollView(
                     key: const ValueKey('aip-model-picker-scroll'),
@@ -520,8 +537,10 @@ class _AipModelPickerSheetState extends State<AipModelPickerSheet> {
     for (final group in ordered) {
       final key = (category.id, group.key);
       final selected = group.value.any((e) => _isSelected(e, currentKey));
-      final open = _expanded[key] ??=
-          selected || (!hasSelection && group.key == ordered.first.key);
+      // 0.2.15：build 里不再改状态；没点过折叠头时按“选中 / 第一个系列”默认展开
+      final open =
+          _expanded[key] ??
+          (selected || (!hasSelection && group.key == ordered.first.key));
       result.add(_familyHeader(key, group.value.length, selected, open));
       if (open) result.addAll(rows(group.value));
     }
@@ -1077,7 +1096,7 @@ class _AipModelPickerSheetState extends State<AipModelPickerSheet> {
                     key: ValueKey('aip-pin-${e.key}'),
                     // 读屏要说清现在是哪种状态、点了会怎样
                     semanticLabel: pinned ? '已设为常用，点一下取消' : '未设为常用，点一下设为常用',
-                    icon: pinned ? Icons.favorite : Icons.favorite_border,
+                    icon: pinned ? Lucide.Heart : Lucide.HeartOff,
                     size: 19,
                     color: pinned
                         ? cs.primary

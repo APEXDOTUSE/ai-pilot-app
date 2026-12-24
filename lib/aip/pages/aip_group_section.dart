@@ -118,6 +118,8 @@ class _AipGroupSectionState extends State<AipGroupSection> {
       },
     );
     if (chosen == null || chosen.id == view.currentId) return;
+    // 0.2.15：等清单关闭期间分组块可能已经卸载（离开设置页），先查 mounted 再 setState
+    if (!mounted) return;
     setState(() => _busy = app);
     try {
       await AipSession.instance.setGroup(app, chosen);

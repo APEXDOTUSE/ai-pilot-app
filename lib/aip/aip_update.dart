@@ -254,7 +254,12 @@ class AipUpdater extends ChangeNotifier {
 
   @override
   void dispose() {
+    // 0.2.15：页面退出时停掉正在进行的下载 / 检查，并关掉 HTTP 连接
+    _gen++;
+    _cancelFetch?.call();
     _telemetry.removeListener(_onTelemetry);
+    unawaited(_job.catchError((Object _) {}));
+    _client.close();
     super.dispose();
   }
 

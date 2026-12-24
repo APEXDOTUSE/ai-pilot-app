@@ -285,24 +285,24 @@ abstract final class AipImageWire {
   /// 用系统的解码器解开（HEIC 等 Dart 这边的库解不了的格式），缩到 [maxLongEdge] 以内，
   /// 再编码成 JPEG。解不开（例如测试环境、旧系统）返回 null。
   static Future<Uint8List?> _viaPlatformDecoder(Uint8List bytes) async {
+    ui.ImmutableBuffer? buffer;
+    ui.ImageDescriptor? descriptor;
+    ui.Codec? codec;
+    ui.Image? image;
     try {
-      final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
-      final descriptor = await ui.ImageDescriptor.encoded(buffer);
+      buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+      descriptor = await ui.ImageDescriptor.encoded(buffer);
       final w = descriptor.width, h = descriptor.height;
       final edge = w > h ? w : h;
       final scale = edge > maxLongEdge ? maxLongEdge / edge : 1.0;
-      final codec = await descriptor.instantiateCodec(
+      codec = await descriptor.instantiateCodec(
         targetWidth: (w * scale).round().clamp(1, maxLongEdge),
         targetHeight: (h * scale).round().clamp(1, maxLongEdge),
       );
       final frame = await codec.getNextFrame();
-      final image = frame.image;
+      image = frame.image;
       final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
       final width = image.width, height = image.height;
-      image.dispose();
-      codec.dispose();
-      descriptor.dispose();
-      buffer.dispose();
       if (data == null) return null;
       return await compute(_encodeJpeg, (
         data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
@@ -311,6 +311,12 @@ abstract final class AipImageWire {
       ));
     } catch (_) {
       return null;
+    } finally {
+      // 0.2.15：中途出错（解码失败、toByteData 抛错等）也把原生资源释放掉
+      image?.dispose();
+      codec?.dispose();
+      descriptor?.dispose();
+      buffer?.dispose();
     }
   }
 
